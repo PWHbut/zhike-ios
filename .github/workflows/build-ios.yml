@@ -1,0 +1,23 @@
+name: build-ios
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate project
+        run: xcodegen generate
+      - name: Build (unsigned, simulator)
+        run: |
+          xcodebuild -project Zhike.xcodeproj -scheme Zhike \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            build
+      # 真机/TestFlight 打包需 Apple Developer 账号：
+      # 在仓库 Secrets 配置证书与描述文件后，改用 archive + exportArchive，
+      # 再用 altool / App Store Connect API 上传 TestFlight。
