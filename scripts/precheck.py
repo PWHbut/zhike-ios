@@ -8,7 +8,10 @@
   3. actor 实例方法里裸调用 static 成员（Swift 报错 "Static member cannot be
      used on instance"；须写 Self.xxx）——2026-12-30 CI 失败的根源
   4. 同一类型作用域内重复声明（函数签名/属性名）
-  5. YAML（project.yml、工作流）与 plist/xcprivacy、JSON 可解析；
+  5. await 出现在 @autoclosure 里（XCTAssert*/XCTUnwrap/assert/precondition
+     参数、??/&&/|| 右侧；Swift 报错 "async call in autoclosure"，
+     须先取结果再断言）——2026-12-30 CI 失败的根源
+  6. YAML（project.yml、工作流）与 plist/xcprivacy、JSON 可解析；
      工作流禁止 matrix 抢跑（被取消的 job 会发失败邮件）
 退出码非 0 表示有问题，逐条打印 文件:行号。
 """
@@ -136,6 +139,42 @@ def check_brackets(code: str, path: Path) -> None:
         err(path, ln, f"括号不配平：{ch!r} 未闭合")
 
 
+AUTOCLOSURE_CALL_RE = re.compile(
+    r"\b(XCTAssert\w*|XCTUnwrap|assert|assertionFailure|precondition|"
+    r"preconditionFailure)\s*\(")
+
+
+def check_async_autoclosure(code: str, path: Path) -> None:
+    """await 不能出现在非 async 的 @autoclosure 里。
+
+    XCTAssert*/XCTUnwrap/assert/precondition 的参数是 @autoclosure，
+    `XCTAssertFalse(try await f())` 编译报错 async call in autoclosure；
+    ??/&&/|| 右侧同理。须先 `let x = try await f()` 再断言。
+    """
+    for m in AUTOCLOSURE_CALL_RE.finditer(code):
+        # 从 '(' 起配平到对应 ')'，查内部有无 await（跨行同样查）
+        depth, i = 0, m.end() - 1
+        while i < len(code):
+            if code[i] == "(":
+                depth += 1
+            elif code[i] == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            i += 1
+        inner = code[m.end():i]
+        am = re.search(r"\bawait\b", inner)
+        if am:
+            line = code.count("\n", 0, m.end() + am.start()) + 1
+            err(path, line,
+                f"await 出现在 {m.group(1)} 的 @autoclosure 参数里"
+                "（async call in autoclosure），须先取结果再断言")
+    for ln, line in enumerate(code.splitlines(), 1):
+        if re.search(r"(\?\?|&&|\|\|)\s*(?:try[?!]?\s+)?await\b", line):
+            err(path, ln,
+                "await 出现在 ??/&&/|| 右侧 @autoclosure 里，须先取结果")
+
+
 # ------------------------------------------------------- 作用域/声明级检查
 TYPE_RE = re.compile(
     r"^\s*(?:(?:public|private|fileprivate|internal|open|final)\s+)*"
@@ -157,6 +196,7 @@ def check_swift(path: Path) -> None:
             err(path, ln, "行尾反斜杠残留")
     code = strip_swift(src, path)
     check_brackets(code, path)
+    check_async_autoclosure(code, path)
     lines = code.splitlines()
 
     # 被改坏的声明：func 后面不是标识符+'('（如 func defaults.removeObject(...)）

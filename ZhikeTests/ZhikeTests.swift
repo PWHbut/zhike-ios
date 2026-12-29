@@ -10,9 +10,13 @@ final class ZhikeTests: XCTestCase {
         let courses = try await service.fetchCourses()
         XCTAssertFalse(courses.isEmpty)
         XCTAssertTrue(courses.allSatisfy { (1...7).contains($0.weekday) })
-        XCTAssertFalse(try await service.fetchGrades().isEmpty)
-        XCTAssertFalse(try await service.fetchExams().isEmpty)
-        XCTAssertFalse(try await service.fetchFreeRooms().isEmpty)
+        // XCTAssert* 参数是 @autoclosure，不能在里面 await，须先取结果
+        let grades = try await service.fetchGrades()
+        let exams = try await service.fetchExams()
+        let freeRooms = try await service.fetchFreeRooms()
+        XCTAssertFalse(grades.isEmpty)
+        XCTAssertFalse(exams.isEmpty)
+        XCTAssertFalse(freeRooms.isEmpty)
     }
 
     func testMockLoginRejectsEmptyCredentials() async {
