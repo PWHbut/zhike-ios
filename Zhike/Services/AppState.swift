@@ -24,6 +24,17 @@ final class AppState: ObservableObject {
     }
     /// 上课提醒开关。View 不要直接绑定改值，须调用 setClassReminder(_:)，
     /// 才能走"开时请求权限/排程、关时取消"的完整逻辑。
+    /// 灵动岛上课进度开关（新功能带开关，默认开）。
+    @Published var liveActivity: Bool = true {
+        didSet {
+            defaults.set(liveActivity, forKey: Keys.liveActivity)
+            if liveActivity {
+                if liveActivity { Task { await LiveActivityManager.startOrUpdate(courses: courses) } }
+            } else {
+                Task { await LiveActivityManager.endAll() }
+            }
+        }
+    }
     @Published var classReminder: Bool = false {
         didSet { defaults.set(classReminder, forKey: Keys.classReminder) }
     }
@@ -42,9 +53,11 @@ final class AppState: ObservableObject {
     private enum Keys {
         static let biometricLogin = "zk.biometricLogin"
         static let classReminder = "zk.classReminder"
+        static let liveActivity = "zk.liveActivity"
         static let reminderMinutes = "zk.reminderMinutes"
         static let widgetCourses = "zk.courses"
         static let widgetSuite = "group.com.zhike.app"
+        static let cache = "zk.cache.v1"
     }
 
     private let service: AcademicService
@@ -56,9 +69,9 @@ final class AppState: ObservableObject {
     /// 提醒重排守卫：关开关/新一轮重排使旧重排失效，防止取消与排程互相覆盖。
     private var reminderGeneration = 0
 
-    /// 第一版先用演示数据走通界面；教务移植完成后切到 LiveAcademicService。
+    /// 正式运行走 LiveAcademicService 真实教务；演示数据仅测试注入。
     /// service / defaults / keychainService 可注入，单元测试用独立实例隔离真实数据。
-    init(service: AcademicService = MockAcademicService(),
+    init(service: AcademicService = LiveAcademicService(),
          defaults: UserDefaults = .standard,
          keychainService: String = "com.zhike.app.credentials") {
         self.service = service
@@ -69,16 +82,18 @@ final class AppState: ObservableObject {
         // 上课提醒默认关：开启须经 setClassReminder 请求通知权限，避免"开关开着却没权限"的假开启。
         biometricLogin = defaults.object(forKey: Keys.biometricLogin) as? Bool ?? true
         classReminder = defaults.object(forKey: Keys.classReminder) as? Bool ?? false
+        liveActivity = defaults.object(forKey: Keys.liveActivity) as? Bool ?? true
         reminderMinutes = min(max(defaults.object(forKey: Keys.reminderMinutes) as? Int ?? 15, 0), 60)
 
         // 只预填学号、暴露"有已保存凭据"，不自动登录（否则绕过 Face ID）。
+        loadCache()
         if let saved = KeychainStore.load(service: keychainService) {
             username = saved.username
             hasSavedCredentials = true
         }
     }
 
-    func login(username: String, password: String) async {
+    func login(username: String, password: String, captcha: String = "") async {
         let name = username.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, !password.isEmpty else {
             errorMessage = "账号或密码为空"
@@ -87,7 +102,7 @@ final class AppState: ObservableObject {
         isLoading = true; errorMessage = nil
         defer { isLoading = false }
         do {
-            try await service.login(username: name, password: password)
+            try await service.login(username: name, password: password, captcha: captcha)
             let saved = KeychainStore.save(username: name, password: password, service: keychainService)
             hasSavedCredentials = saved
             self.username = name
@@ -101,6 +116,10 @@ final class AppState: ObservableObject {
         }
     }
 
+    func fetchCaptcha() async throws -> Data {
+        try await service.fetchCaptcha()
+    }
+
     /// 生物识别解锁：验证通过后用已保存凭据真正登录教务，成功才置 isLoggedIn。
     func biometricUnlock() async -> Bool {
         guard biometricLogin, let saved = KeychainStore.load(service: keychainService) else {
@@ -110,7 +129,7 @@ final class AppState: ObservableObject {
         isLoading = true; errorMessage = nil
         defer { isLoading = false }
         do {
-            try await service.login(username: saved.username, password: saved.password)
+            try await service.loginAutoCaptcha(username: saved.username, password: saved.password)
             username = saved.username
             hasSavedCredentials = true
             isLoggedIn = true
@@ -133,37 +152,75 @@ final class AppState: ObservableObject {
         updatedAt = nil
         errorMessage = nil
         courses = []; grades = []; exams = []; freeRooms = []
+        defaults.removeObject(forKey: Keys.cache)
+        Task { await LiveActivityManager.endAll() }
         clearWidgetShared()
         NotificationManager.cancelAll()
     }
 
     func refresh() async {
+        guard isLoggedIn else { return }
         refreshGeneration += 1
         let generation = refreshGeneration
         isLoading = true; errorMessage = nil
         defer {
             if generation == refreshGeneration { isLoading = false }
         }
-        do {
-            async let c = service.fetchCourses()
-            async let g = service.fetchGrades()
-            async let e = service.fetchExams()
-            async let r = service.fetchFreeRooms()
-            let newCourses = try await c
-            let newGrades = try await g
-            let newExams = try await e
-            let newFreeRooms = try await r
-            // 已有更新一轮 refresh（或已退出登录）时，旧结果整批丢弃。
-            guard generation == refreshGeneration else { return }
-            courses = newCourses; grades = newGrades
-            exams = newExams; freeRooms = newFreeRooms
+        // 教务同一会话必须串行（actor 内排队）；逐域抓取，单域失败保留该域本地缓存，
+        // 其余域照常更新，不整页陪葬。全部失败才报错且缓存不动。
+        var failures: [String] = []
+        var succeeded = 0
+        do { let value = try await service.fetchCourses()
+             guard generation == refreshGeneration else { return }
+             courses = value; succeeded += 1
+        } catch { failures.append("课表：\(error.localizedDescription)") }
+        do { let value = try await service.fetchGrades()
+             guard generation == refreshGeneration else { return }
+             grades = value; succeeded += 1
+        } catch { failures.append("成绩：\(error.localizedDescription)") }
+        do { let value = try await service.fetchExams()
+             guard generation == refreshGeneration else { return }
+             exams = value; succeeded += 1
+        } catch { failures.append("考试：\(error.localizedDescription)") }
+        do { let value = try await service.fetchFreeRooms()
+             guard generation == refreshGeneration else { return }
+             freeRooms = value; succeeded += 1
+        } catch { failures.append("空闲教室：\(error.localizedDescription)") }
+        guard generation == refreshGeneration else { return }
+        if succeeded > 0 {
             updatedAt = Date()
+            saveCache()
             shareToWidget()
+            Task { await LiveActivityManager.startOrUpdate(courses: courses) }
             await rescheduleClassReminders()
-        } catch {
-            guard generation == refreshGeneration else { return }
-            errorMessage = error.localizedDescription
         }
+        if !failures.isEmpty {
+            errorMessage = failures.joined(separator: "\n")
+                + (succeeded > 0 ? "\n（其余数据已更新，失败部分保留本地缓存）" : "\n（已保留本地缓存）")
+        }
+    }
+
+    // MARK: - 本地缓存（冷启动先画缓存，刷新失败不丢）
+
+    private struct Cache: Codable {
+        var courses: [Course]; var grades: [Grade]
+        var exams: [Exam]; var freeRooms: [FreeRoom]; var updatedAt: Date?
+    }
+
+    private func saveCache() {
+        let cache = Cache(courses: courses, grades: grades, exams: exams,
+                          freeRooms: freeRooms, updatedAt: updatedAt)
+        if let data = try? JSONEncoder().encode(cache) {
+            defaults.set(data, forKey: Keys.cache)
+        }
+    }
+
+    private func loadCache() {
+        guard let data = defaults.data(forKey: Keys.cache),
+              let cache = try? JSONDecoder().decode(Cache.self, from: data) else { return }
+        courses = cache.courses; grades = cache.grades
+        exams = cache.exams; freeRooms = cache.freeRooms
+        updatedAt = cache.updatedAt
     }
 
     // MARK: - 上课提醒
@@ -216,15 +273,16 @@ final class AppState: ObservableObject {
         WidgetCenter.shared.reloadAllTimelines()
     }
 
-    private func clearWidgetShared() {
+    private func defaults.removeObject(forKey: Keys.cache)
+        Task { await LiveActivityManager.endAll() }
+        clearWidgetShared() {
         guard let shared = UserDefaults(suiteName: Keys.widgetSuite) else { return }
         shared.removeObject(forKey: Keys.widgetCourses)
         WidgetCenter.shared.reloadAllTimelines()
     }
 
     var todayCourses: [Course] {
-        let mine = CourseSchedule.appWeekday(for: Date())
-        return courses.filter { $0.weekday == mine }.sorted { $0.startPeriod < $1.startPeriod }
+        return courses.filter { CourseSchedule.isActive($0, on: Date()) }.sorted { $0.startPeriod < $1.startPeriod }
     }
 
     /// 学分加权平均分。

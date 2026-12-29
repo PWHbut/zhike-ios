@@ -1,28 +1,28 @@
 import Foundation
 
-/// 教务数据层接口。安卓版对应 Python 的 urp.py / app.py 本地服务；
-/// iOS 版需把登录、课表、成绩、考试、空闲教室的请求逻辑逐个移植为 Swift。
+/// 教务数据层接口。安卓版对应 Python urp.py；真实实现见 LiveAcademicService。
 protocol AcademicService {
-    func login(username: String, password: String) async throws
+    /// 取验证码图片（绑定当前会话，登录前调用）。
+    func fetchCaptcha() async throws -> Data
+    func login(username: String, password: String, captcha: String) async throws
+    /// 生物识别解锁用：自动识别验证码登录（失败重试），无需用户手输。
+    func loginAutoCaptcha(username: String, password: String) async throws
     func fetchCourses() async throws -> [Course]
     func fetchGrades() async throws -> [Grade]
     func fetchExams() async throws -> [Exam]
     func fetchFreeRooms() async throws -> [FreeRoom]
 }
 
-/// 真实教务实现（待移植）：验证码识别、会话保持、串行请求与限流口径
-/// 须与安卓正式版一致，移植完成前不假装可用。
-struct LiveAcademicService: AcademicService {
-    func login(username: String, password: String) async throws { throw AcademicError.notConfigured }
-    func fetchCourses() async throws -> [Course] { throw AcademicError.notConfigured }
-    func fetchGrades() async throws -> [Grade] { throw AcademicError.notConfigured }
-    func fetchExams() async throws -> [Exam] { throw AcademicError.notConfigured }
-    func fetchFreeRooms() async throws -> [FreeRoom] { throw AcademicError.notConfigured }
+extension AcademicService {
+    func loginAutoCaptcha(username: String, password: String) async throws {
+        try await login(username: username, password: password, captcha: "")
+    }
 }
 
-/// 演示数据：让第一版在模拟器/真机上能完整走通界面与交互。
+/// 演示数据：仅单元测试/预览用，正式运行走 LiveAcademicService。
 struct MockAcademicService: AcademicService {
-    func login(username: String, password: String) async throws {
+    func fetchCaptcha() async throws -> Data { Data() }
+    func login(username: String, password: String, captcha: String) async throws {
         try await Task.sleep(nanoseconds: 400_000_000)
         if username.isEmpty || password.isEmpty { throw AcademicError.loginFailed("账号或密码为空") }
     }

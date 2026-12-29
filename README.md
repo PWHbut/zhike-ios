@@ -2,7 +2,7 @@
 
 与安卓版完全分开：独立工程、独立仓库，不影响安卓正式线。
 
-## 第一版（0.1.0）已包含
+## 0.2.0 已包含
 - SwiftUI 原生外壳：顶栏（标题/更新于/刷新/铃铛）+ 悬浮胶囊底栏五栏
   （概览 / 课表 / 空闲教室 / 成绩 / 更多，与安卓正式版一致）
 - 登录页：账号密码存 Keychain，Face ID / Touch ID 解锁
@@ -12,12 +12,17 @@
 - WidgetKit 小组件：今日课程（App Group 共享数据）
 - GitHub Actions macos 云端无签名编译验证
 
-## 当前状态（实话）
-- 数据层是演示数据（MockAcademicService）。安卓版教务逻辑在 Python
-  （urp.py / app.py），iOS 需逐个移植为 Swift：登录+验证码、课表、成绩、
-  考试、空闲教室，串行请求与限流口径与安卓一致。接口已留好
-  （AcademicService / LiveAcademicService），移植完切换即可。
-- 学习通、校园服务（电费/乐校通）、天气、灵动岛尚未做。
+## 当前状态
+- 教务真实数据已移植 Swift（LiveAcademicService，协议/解析口径与安卓 urp.py 一致）：
+  登录+验证码（Vision OCR 预填、Face ID 自动识别重试）、课表、成绩、考试、空闲教室；
+  同一会话串行请求，单域失败保留本地缓存并如实报错，冷启动先画缓存。
+- 节次作息按学校正式作息校准（1节 08:20-09:05 … 10节 19:20-20:05），当前教学周/周次过滤已接。
+- Live Activity 灵动岛上课进度（设置可关）、WidgetKit 小组件、上课提醒通知。
+- iPhone + iPad 原生适配：iPad regular 走 NavigationSplitView 侧边栏、整周多列课表、
+  多列卡片，横竖屏/分屏自适应；TARGETED_DEVICE_FAMILY 1,2。
+- 学习通、校园服务（电费/乐校通）、天气尚未做。
+- 本机 Linux 无 Xcode，Swift 编译与模拟器测试以 CI（macos）结果为准；
+  Face ID/通知/灵动岛/侧载重签效果只能真机证明。
 
 ## 编译
 本机需 Mac + Xcode，或用 GitHub Actions 云端编译：

@@ -8,7 +8,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.1.0"
+    MARKETING_VERSION: "0.2.0"
     CURRENT_PROJECT_VERSION: "1"
     TARGETED_DEVICE_FAMILY: "1,2"
 targets:
@@ -32,6 +32,8 @@ targets:
           UIApplicationSupportsMultipleScenes: false
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
         "UISupportedInterfaceOrientations~ipad":
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationPortraitUpsideDown
@@ -40,6 +42,12 @@ targets:
         NSFaceIDUsageDescription: 使用 Face ID 快速登录知课
         NSCameraUsageDescription: 扫描二维码签到或绑定设备
         NSLocationWhenInUseUsageDescription: 获取当前位置的天气
+        NSSupportsLiveActivities: true
+        NSAppTransportSecurity:
+          NSExceptionDomains:
+            202.114.190.75:
+              NSExceptionAllowsInsecureHTTPLoads: true
+              NSIncludesSubdomains: false
     entitlements:
       path: Zhike/Zhike.entitlements
       properties:
@@ -62,6 +70,7 @@ targets:
           - "**/PrivacyInfo.xcprivacy"
       - path: ZhikeWidget/PrivacyInfo.xcprivacy
       - path: Zhike/Models/Models.swift
+      - path: Zhike/Models/CourseActivityAttributes.swift
     info:
       path: ZhikeWidget/Info.plist
       properties:
@@ -89,6 +98,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.zhike.app.tests
         GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Zhike.app/Zhike"
+        BUNDLE_LOADER: "$(TEST_HOST)"
 schemes:
   Zhike:
     build:

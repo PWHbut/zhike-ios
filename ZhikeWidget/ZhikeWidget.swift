@@ -108,7 +108,6 @@ struct ZhikeWidgetView: View {
     }
 }
 
-@main
 struct ZhikeWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "ZhikeTodayWidget", provider: Provider()) { entry in
@@ -117,5 +116,152 @@ struct ZhikeWidget: Widget {
         .configurationDisplayName("今日课程")
         .description("查看今天和明天的课程安排")
         .supportedFamilies([.systemSmall, .systemMedium])
+    }
+}
+
+// MARK: - 课程 Live Activity（锁屏 + 灵动岛）
+
+/// 倒计时/进度全部用系统自更新的 timer 视图驱动，不依赖主 App 频繁推送 update：
+/// 即将上课时倒计时到开始时刻，正在上课时倒计时到下课时刻，
+/// 进度条按 开始→结束 区间自动推进（开课前为 0）。
+private enum CourseActivityFormat {
+    /// 固定 24 小时制 HH:mm，避免跟随地区设置出现上午/下午前缀挤占灵动岛空间。
+    static let timeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "HH:mm"
+        return formatter
+    }()
+
+    static func timeRange(_ state: CourseActivityAttributes.ContentState) -> String {
+        "\(timeFormatter.string(from: state.startDate))–\(timeFormatter.string(from: state.endDate))"
+    }
+
+    /// 「教室 · 教师」，任一为空时只显示另一项，都为空返回空串。
+    static func placeAndTeacher(_ state: CourseActivityAttributes.ContentState) -> String {
+        [state.room, state.teacher].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    /// 倒计时目标：未开课倒计时到上课，已开课倒计时到下课。
+    static func countdownTarget(_ state: CourseActivityAttributes.ContentState,
+                                now: Date = Date()) -> Date {
+        state.startDate > now ? state.startDate : state.endDate
+    }
+
+    /// 进度区间；防御 endDate <= startDate 的异常状态，保证 ClosedRange 合法。
+    static func progressInterval(_ state: CourseActivityAttributes.ContentState) -> ClosedRange<Date> {
+        state.startDate...max(state.endDate, state.startDate.addingTimeInterval(60))
+    }
+
+    static func accessibilityText(_ state: CourseActivityAttributes.ContentState) -> String {
+        let place = placeAndTeacher(state)
+        let parts = [state.statusText, state.courseName, place, timeRange(state)]
+            .filter { !$0.isEmpty }
+        return parts.joined(separator: "，")
+    }
+}
+
+/// 锁屏横幅视图。
+private struct CourseActivityLockScreenView: View {
+    let state: CourseActivityAttributes.ContentState
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "graduationcap.fill")
+                    .font(.title3)
+                    .foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(state.courseName).font(.headline)
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                    Text(detailLine).font(.subheadline).foregroundStyle(.secondary)
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                }
+                Spacer(minLength: 8)
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(CourseActivityFormat.countdownTarget(state), style: .timer)
+                        .font(.headline.monospacedDigit())
+                        .lineLimit(1)
+                    Text(CourseActivityFormat.timeRange(state))
+                        .font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            ProgressView(timerInterval: CourseActivityFormat.progressInterval(state),
+                         countsDown: false)
+                .progressViewStyle(.linear)
+                .tint(Color.accentColor)
+        }
+        .padding()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(CourseActivityFormat.accessibilityText(state))
+    }
+
+    private var detailLine: String {
+        let place = CourseActivityFormat.placeAndTeacher(state)
+        return place.isEmpty ? state.statusText : "\(state.statusText) · \(place)"
+    }
+}
+
+struct CourseLiveActivity: Widget {
+    var body: some WidgetConfiguration {
+        ActivityConfiguration(for: CourseActivityAttributes.self) { context in
+            CourseActivityLockScreenView(state: context.state)
+        } dynamicIsland: { context in
+            let state = context.state
+            return DynamicIsland {
+                DynamicIslandExpandedRegion(.leading) {
+                    Label(state.statusText, systemImage: "graduationcap.fill")
+                        .font(.caption.bold())
+                        .foregroundStyle(Color.accentColor)
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                }
+                DynamicIslandExpandedRegion(.trailing) {
+                    Text(CourseActivityFormat.countdownTarget(state), style: .timer)
+                        .font(.headline.monospacedDigit())
+                        .lineLimit(1)
+                }
+                DynamicIslandExpandedRegion(.center) {
+                    Text(state.courseName).font(.headline)
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                }
+                DynamicIslandExpandedRegion(.bottom) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(bottomLine(state)).font(.subheadline).foregroundStyle(.secondary)
+                            .lineLimit(1).minimumScaleFactor(0.8)
+                        ProgressView(timerInterval: CourseActivityFormat.progressInterval(state),
+                                     countsDown: false)
+                            .progressViewStyle(.linear)
+                            .tint(Color.accentColor)
+                    }
+                }
+            } compactLeading: {
+                Image(systemName: "graduationcap.fill")
+                    .foregroundStyle(Color.accentColor)
+            } compactTrailing: {
+                Text(CourseActivityFormat.countdownTarget(state), style: .timer)
+                    .font(.caption2.monospacedDigit())
+                    .lineLimit(1)
+                    .frame(maxWidth: 52)
+            } minimal: {
+                Image(systemName: "graduationcap.fill")
+                    .foregroundStyle(Color.accentColor)
+            }
+            .keylineTint(Color.accentColor)
+        }
+    }
+
+    private func bottomLine(_ state: CourseActivityAttributes.ContentState) -> String {
+        let place = CourseActivityFormat.placeAndTeacher(state)
+        let range = CourseActivityFormat.timeRange(state)
+        return place.isEmpty ? range : "\(place) · \(range)"
+    }
+}
+
+@main
+struct ZhikeWidgetBundle: WidgetBundle {
+    var body: some Widget {
+        ZhikeWidget()
+        CourseLiveActivity()
     }
 }

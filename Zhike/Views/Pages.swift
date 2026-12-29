@@ -46,6 +46,15 @@ struct CourseRow: View {
 
 struct OverviewView: View {
     @EnvironmentObject var state: AppState
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
+    /// regular（iPad）按可用宽度自适应多列；compact 保持单列。
+    /// 列数随横竖屏/分屏宽度变化，不写死。
+    private var cardColumns: [GridItem] {
+        horizontalSizeClass == .regular
+            ? [GridItem(.adaptive(minimum: 300), spacing: 12)]
+            : [GridItem(.flexible())]
+    }
     /// 只显示还没考的考试，并按时间从近到远排序（已考完的不再占位）。
     private var upcomingExams: [Exam] {
         state.exams.filter { $0.date >= Date() }.sorted { $0.date < $1.date }
@@ -54,32 +63,25 @@ struct OverviewView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 if !state.isLoggedIn {
-                    Label("尚未登录教务，当前为演示数据", systemImage: "info.circle")
+                    Label("尚未登录教务，登录后同步真实课表、成绩与考试", systemImage: "info.circle")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
                 Text("今日课程").font(.headline)
                 if state.todayCourses.isEmpty {
                     Text("今天没有课").foregroundStyle(.secondary)
                 } else {
-                    ForEach(state.todayCourses) { (course: Course) in CourseRow(course: course) }
+                    LazyVGrid(columns: cardColumns,
+                              spacing: horizontalSizeClass == .regular ? 12 : 16) {
+                        ForEach(state.todayCourses) { (course: Course) in CourseRow(course: course) }
+                    }
                 }
                 Text("近期考试").font(.headline)
                 if upcomingExams.isEmpty {
                     Text("暂无近期考试").foregroundStyle(.secondary)
                 }
-                ForEach(upcomingExams) { (exam: Exam) in
-                    HStack {
-                        VStack(alignment: .leading) {
-                            Text(exam.courseName).font(.headline)
-                            Text("\(exam.date.formatted(date: .abbreviated, time: .shortened)) · \(exam.room)")
-                                .font(.subheadline).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Text("\(max(0, Calendar.current.dateComponents([.day], from: Date(), to: exam.date).day ?? 0)) 天")
-                            .font(.headline).foregroundStyle(.orange)
-                    }
-                    .padding(12)
-                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+                LazyVGrid(columns: cardColumns,
+                              spacing: horizontalSizeClass == .regular ? 12 : 16) {
+                    ForEach(upcomingExams) { (exam: Exam) in ExamCard(exam: exam) }
                 }
             }
             .padding()
@@ -88,12 +90,44 @@ struct OverviewView: View {
     }
 }
 
+struct ExamCard: View {
+    let exam: Exam
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading) {
+                Text(exam.courseName).font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("\(exam.date.formatted(date: .abbreviated, time: .shortened)) · \(exam.room)")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+            Text("\(max(0, Calendar.current.dateComponents([.day], from: Date(), to: exam.date).day ?? 0)) 天")
+                .font(.headline).foregroundStyle(.orange)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+    }
+}
+
 struct ScheduleView: View {
     @EnvironmentObject var state: AppState
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     /// 默认选中今天（1=周一 ... 7=周日），而不是写死周一。
     @State private var weekday: Int = CourseSchedule.appWeekday(for: Date())
     private let names = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
     var body: some View {
+        if horizontalSizeClass == .regular {
+            // iPad：周一至周日整周网格一屏看全，不再逐日切换。
+            WeekGridView(courses: state.courses, names: names)
+                .refreshable { await state.refresh() }
+        } else {
+            compactBody
+        }
+    }
+
+    private var compactBody: some View {
         VStack(spacing: 12) {
             Picker("星期", selection: $weekday) {
                 ForEach(1...7, id: \.self) { Text(names[$0 - 1]).tag($0) }
@@ -114,8 +148,167 @@ struct ScheduleView: View {
     }
 }
 
+/// iPad 整周课表：左侧节次栏（节号 + 开始时间），右侧周一至周日 7 列，
+/// 课程块按起止节跨行合并。列宽按详情区实际宽度计算（侧边栏开合、横竖屏、
+/// 分屏拖拽都会重算）；宽度不足时列宽保底并可横向滚动，不挤压到不可读。
+struct WeekGridView: View {
+    let courses: [Course]
+    let names: [String]
+
+    private let railWidth: CGFloat = 48
+    private let headerHeight: CGFloat = 38
+    private let rowHeight: CGFloat = 66
+    private let spacing: CGFloat = 6
+    private let minColumnWidth: CGFloat = 112
+
+    private var todayWeekday: Int { CourseSchedule.appWeekday(for: Date()) }
+
+    /// 至少展示到第 8 节；有晚课则延伸到最晚一节（异常节次钳制，避免网格失控）。
+    private var maxPeriod: Int {
+        min(16, max(8, courses.map(\.endPeriod).max() ?? 8))
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let available = geo.size.width - 32  // 左右各 16 padding
+            let fitted = (available - railWidth - spacing * 7) / 7
+            let columnWidth = max(minColumnWidth, fitted)
+            let gridWidth = railWidth + spacing * 7 + columnWidth * 7
+            let gridHeight = headerHeight + spacing
+                + CGFloat(maxPeriod) * rowHeight + CGFloat(maxPeriod - 1) * spacing
+            ScrollView([.vertical, .horizontal]) {
+                ZStack(alignment: .topLeading) {
+                    header(columnWidth: columnWidth)
+                    periodRail()
+                    backgroundCells(columnWidth: columnWidth)
+                    courseBlocks(columnWidth: columnWidth)
+                }
+                .frame(width: gridWidth, height: gridHeight, alignment: .topLeading)
+                .padding(16)
+            }
+        }
+    }
+
+    private func x(forWeekday weekday: Int, columnWidth: CGFloat) -> CGFloat {
+        railWidth + spacing + CGFloat(weekday - 1) * (columnWidth + spacing)
+    }
+
+    private func y(forPeriod period: Int) -> CGFloat {
+        headerHeight + spacing + CGFloat(period - 1) * (rowHeight + spacing)
+    }
+
+    @ViewBuilder
+    private func header(columnWidth: CGFloat) -> some View {
+        ForEach(1...7, id: \.self) { weekday in
+            Text(names[weekday - 1])
+                .font(.subheadline.bold())
+                .foregroundStyle(weekday == todayWeekday ? Color.white : Color.primary)
+                .frame(width: columnWidth, height: headerHeight)
+                .background(
+                    weekday == todayWeekday ? Color.accentColor : Color(.secondarySystemBackground),
+                    in: RoundedRectangle(cornerRadius: 10))
+                .offset(x: x(forWeekday: weekday, columnWidth: columnWidth), y: 0)
+                .accessibilityLabel(weekday == todayWeekday ? "\(names[weekday - 1])，今天" : names[weekday - 1])
+        }
+    }
+
+    @ViewBuilder
+    private func periodRail() -> some View {
+        ForEach(1...maxPeriod, id: \.self) { period in
+            VStack(spacing: 2) {
+                Text("\(period)").font(.subheadline.bold()).monospacedDigit()
+                if let start = CourseSchedule.periodStart(period: period) {
+                    Text(String(format: "%d:%02d", start.hour, start.minute))
+                        .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
+                }
+            }
+            .frame(width: railWidth, height: rowHeight)
+            .offset(x: 0, y: y(forPeriod: period))
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    @ViewBuilder
+    private func backgroundCells(columnWidth: CGFloat) -> some View {
+        ForEach(1...maxPeriod, id: \.self) { period in
+            ForEach(1...7, id: \.self) { weekday in
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(Color(.tertiarySystemFill).opacity(0.5))
+                    .frame(width: columnWidth, height: rowHeight)
+                    .offset(x: x(forWeekday: weekday, columnWidth: columnWidth),
+                            y: y(forPeriod: period))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func courseBlocks(columnWidth: CGFloat) -> some View {
+        ForEach(courses) { (course: Course) in
+            if (1...7).contains(course.weekday) {
+                let start = min(max(1, course.startPeriod), maxPeriod)
+                let end = min(max(start, course.endPeriod), maxPeriod)
+                let span = end - start + 1
+                // 同日同节多门课（冲突/单双周并存）逐门错开，避免完全遮挡。
+                let lane = courses.filter {
+                    $0.weekday == course.weekday && $0.startPeriod == course.startPeriod
+                        && $0.id < course.id
+                }.count
+                CourseGridCard(course: course)
+                    .frame(width: columnWidth - CGFloat(min(lane, 3)) * 6,
+                           height: CGFloat(span) * rowHeight + CGFloat(span - 1) * spacing)
+                    .offset(x: x(forWeekday: course.weekday, columnWidth: columnWidth)
+                                + CGFloat(min(lane, 3)) * 6,
+                            y: y(forPeriod: start))
+            }
+        }
+    }
+}
+
+/// 整周网格里的课程块：课名、教室、教师、节次，颜色与列表一致（同课同色）。
+struct CourseGridCard: View {
+    let course: Course
+    private var color: Color {
+        courseColors[course.safeColorIndex(paletteCount: courseColors.count)]
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(course.name).font(.caption.bold())
+                .lineLimit(3)
+            Text(course.room).font(.caption2).foregroundStyle(.secondary)
+                .lineLimit(1)
+            Text("\(course.teacher) · 第\(course.startPeriod)-\(course.endPeriod)节")
+                .font(.caption2).foregroundStyle(.secondary)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .padding(6)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(color.opacity(0.18), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 2).fill(color).frame(width: 4)
+        }
+        .clipped()
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(course.name)，第\(course.startPeriod)到\(course.endPeriod)节，\(course.room)，\(course.teacher)")
+        .contextMenu {
+            Button {
+                UIPasteboard.general.string =
+                    "\(course.name) 第\(course.startPeriod)-\(course.endPeriod)节 \(course.room) \(course.teacher)"
+            } label: {
+                Label("复制课程信息", systemImage: "doc.on.doc")
+            }
+            Button {
+                UIPasteboard.general.string = course.room
+            } label: {
+                Label("复制教室", systemImage: "mappin.and.ellipse")
+            }
+        }
+    }
+}
+
 struct FreeRoomsView: View {
     @EnvironmentObject var state: AppState
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var building = "全部"
 
     private var buildings: [String] {
@@ -151,6 +344,15 @@ struct FreeRoomsView: View {
                 Text(state.freeRooms.isEmpty ? "暂无空闲教室数据" : "该教学楼暂无空闲教室")
                     .foregroundStyle(.secondary)
                 Spacer()
+            } else if horizontalSizeClass == .regular {
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 260), spacing: 12)],
+                              spacing: 12) {
+                        ForEach(filteredRooms) { (room: FreeRoom) in RoomCard(room: room) }
+                    }
+                    .padding()
+                }
+                .refreshable { await state.refresh() }
             } else {
                 List(filteredRooms) { (room: FreeRoom) in
                     HStack {
@@ -175,8 +377,35 @@ struct FreeRoomsView: View {
     }
 }
 
+struct RoomCard: View {
+    let room: FreeRoom
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("\(room.building) \(room.room)").font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("空闲：\(room.freePeriods)").font(.subheadline).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+            Text("\(room.capacity) 座").foregroundStyle(.secondary)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+        .accessibilityElement(children: .combine)
+    }
+}
+
 struct GradesView: View {
     @EnvironmentObject var state: AppState
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
+    private var cardColumns: [GridItem] {
+        horizontalSizeClass == .regular
+            ? [GridItem(.adaptive(minimum: 300), spacing: 12)]
+            : [GridItem(.flexible())]
+    }
     var body: some View {
         ScrollView {
             VStack(spacing: 16) {
@@ -192,25 +421,36 @@ struct GradesView: View {
                 if state.grades.isEmpty {
                     Text("暂无成绩数据").foregroundStyle(.secondary).padding(.top, 24)
                 }
-                ForEach(state.grades) { (grade: Grade) in
-                    HStack {
-                        VStack(alignment: .leading) {
-                            Text(grade.courseName).font(.headline)
-                            Text("\(grade.term) · \(String(format: "%.1f", grade.credit)) 学分")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Text(String(format: "%.0f", grade.score))
-                            .font(.title3.bold())
-                            .foregroundStyle(grade.score >= 60 ? Color.primary : Color.red)
-                    }
-                    .padding(12)
-                    .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+                LazyVGrid(columns: cardColumns,
+                              spacing: horizontalSizeClass == .regular ? 12 : 16) {
+                    ForEach(state.grades) { (grade: Grade) in GradeCard(grade: grade) }
                 }
             }
             .padding()
         }
         .refreshable { await state.refresh() }
+    }
+}
+
+struct GradeCard: View {
+    let grade: Grade
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading) {
+                Text(grade.courseName).font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("\(grade.term) · \(String(format: "%.1f", grade.credit)) 学分")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Text(String(format: "%.0f", grade.score))
+                .font(.title3.bold())
+                .foregroundStyle(grade.score >= 60 ? Color.primary : Color.red)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -263,6 +503,7 @@ struct MoreView: View {
                     get: { state.classReminder },
                     set: { on in Task { await state.setClassReminder(on) } }
                 ))
+                Toggle("灵动岛上课进度", isOn: $state.liveActivity)
                 Stepper("提前 \(state.reminderMinutes) 分钟",
                         value: $state.reminderMinutes, in: 0...60, step: 5)
                     .onChange(of: state.reminderMinutes) { _, _ in
@@ -295,7 +536,7 @@ struct MoreView: View {
             }
             Section("关于") {
                 LabeledContent("版本", value: versionText)
-                Text("与安卓版独立开发；教务接口移植中，当前为演示数据。")
+                Text("与安卓版独立开发；数据直连学校教务系统，只保存在本机。")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }
@@ -308,9 +549,27 @@ struct LoginView: View {
     @Environment(\.dismiss) var dismiss
     @State private var username = ""
     @State private var password = ""
+    @State private var captcha = ""
+    @State private var captchaImage: UIImage?
+    @State private var captchaLoading = false
 
     private var trimmedUsername: String {
         username.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func loadCaptcha() async {
+        captchaLoading = true
+        defer { captchaLoading = false }
+        do {
+            let data = try await state.fetchCaptcha()
+            captchaImage = UIImage(data: data)
+            // 自动识别预填，识别错可手改；不确定就不填。
+            if let code = await CaptchaOCR.recognize(imageData: data) {
+                captcha = code
+            }
+        } catch {
+            state.errorMessage = error.localizedDescription
+        }
     }
 
     private var biometricIcon: String {
@@ -324,30 +583,44 @@ struct LoginView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    Label {
-                        Text("演示数据：教务接口尚未接入，登录后看到的是示例课程、成绩与考试，不是你的真实教务数据。")
-                    } icon: {
-                        Image(systemName: "info.circle")
-                    }
-                    .font(.subheadline).foregroundStyle(.secondary)
-                }
                 Section("教务账号") {
-                    // 学号不一定是纯数字，不用 numberPad 限制输入。
                     TextField("学号", text: $username)
                         .textContentType(.username)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled(true)
                     SecureField("密码", text: $password).textContentType(.password)
+                    HStack(spacing: 12) {
+                        TextField("验证码", text: $captcha)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled(true)
+                            .keyboardType(.asciiCapable)
+                        Button {
+                            Task { await loadCaptcha() }
+                        } label: {
+                            Group {
+                                if let captchaImage {
+                                    Image(uiImage: captchaImage)
+                                        .resizable().scaledToFit()
+                                } else if captchaLoading {
+                                    ProgressView()
+                                } else {
+                                    Label("获取验证码", systemImage: "arrow.clockwise")
+                                        .font(.subheadline)
+                                }
+                            }
+                            .frame(width: 110, height: 40)
+                        }
+                        .accessibilityLabel("验证码图片，点击刷新")
+                    }
                 }
                 Section {
                     Button(state.isLoading ? "登录中…" : "登录") {
                         Task {
-                            await state.login(username: trimmedUsername, password: password)
+                            await state.login(username: trimmedUsername, password: password, captcha: captcha)
                             if state.isLoggedIn { dismiss() }
                         }
                     }
-                    .disabled(state.isLoading || trimmedUsername.isEmpty || password.isEmpty)
+                    .disabled(state.isLoading || trimmedUsername.isEmpty || password.isEmpty || captcha.count != 4)
                     if BiometricAuth.isAvailable && state.hasSavedCredentials
                         && state.biometricLogin {
                         Button {
@@ -362,6 +635,10 @@ struct LoginView: View {
                 }
             }
             .navigationTitle("登录知课")
+            .task {
+                if username.isEmpty { username = state.username }
+                await loadCaptcha()
+            }
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
         }
     }

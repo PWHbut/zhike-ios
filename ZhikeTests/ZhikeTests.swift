@@ -18,23 +18,69 @@ final class ZhikeTests: XCTestCase {
     func testMockLoginRejectsEmptyCredentials() async {
         let service = MockAcademicService()
         do {
-            try await service.login(username: "", password: "")
+            try await service.login(username: "", password: "", captcha: "")
             XCTFail("空账号密码应登录失败")
         } catch {
             // 预期抛错
         }
     }
 
-    func testLiveServiceNotConfigured() async {
-        let service = LiveAcademicService()
-        do {
-            _ = try await service.fetchCourses()
-            XCTFail("未移植的真实教务应抛 notConfigured")
-        } catch let error as AcademicError {
-            if case .notConfigured = error {} else { XCTFail("应为 notConfigured，实际 \(error)") }
-        } catch {
-            XCTFail("应抛 AcademicError，实际 \(error)")
-        }
+    func testLiveParsers() {
+        // 课表：xkxx 嵌套结构（安卓实测字段）
+        let kb: [String: Any] = ["xkxx": [["K1_1": [
+            "courseName": "高等数学", "attendClassTeacher": "张老师",
+            "timeAndPlaceList": [["classDay": 1, "classSessions": 1, "continuingSession": 2,
+                                  "classroomName": "301", "teachingBuildingName": "一教",
+                                  "weekDescription": "1-16周"]]]]]]
+        let courses = LiveAcademicService.parseCourses(kb)
+        XCTAssertEqual(courses.count, 1)
+        XCTAssertEqual(courses.first?.weekday, 1)
+        XCTAssertEqual(courses.first?.endPeriod, 2)
+        XCTAssertEqual(courses.first?.room, "一教 301")
+        XCTAssertTrue(LiveAcademicService.isUseful(kind: "kb", json: kb))
+        XCTAssertFalse(LiveAcademicService.isUseful(kind: "kb", json: ["xkxx": [[:]]]))
+
+        // 成绩：lnList[].cjList[]
+        let cj: [String: Any] = ["lnList": [["cjList": [[
+            "courseName": "大学英语", "cj": 92.0, "credit": 3.0,
+            "academicYearCode": "2026", "termCode": "3"]]]]]
+        let grades = LiveAcademicService.parseGrades(cj)
+        XCTAssertEqual(grades.first?.score, 92)
+        XCTAssertEqual(grades.first?.term, "2026-2027 第1学期")
+
+        // 考试 HTML 表格 + 无考试提示
+        let html = "<table><tr><th>课程名称</th><th>考试时间</th><th>考场</th><th>座位号</th></tr>"
+            + "<tr><td>高等数学</td><td>2027-01-10 09:00-11:00</td><td>一教301</td><td>12</td></tr></table>"
+        let exams = LiveAcademicService.parseExams(html)
+        XCTAssertEqual(exams.count, 1)
+        XCTAssertEqual(exams.first?.room, "一教301")
+        XCTAssertEqual(exams.first?.seat, "12")
+        XCTAssertTrue(LiveAcademicService.parseExams(
+            "<div class=\"alert\">还没有和你相关的考试信息！</div>").isEmpty)
+
+        // 空闲教室 spareroomObjList
+        let free: [String: Any] = ["spareroomObjList": [[
+            "acmcBuildingName": "工程1号教学楼",
+            "claroom": [["classroom": "B608", "classNumberOfSeats": 50]]]]]
+        let rooms = LiveAcademicService.parseFreeRooms(free, fallbackBuilding: "")
+        XCTAssertEqual(rooms.first?.capacity, 50)
+
+        // 登录密码 MD5 盐与错误码映射（与安卓 urp.py 一致）
+        XCTAssertEqual(LiveAcademicService.md5Hex("abc{Urp602019}").count, 32)
+        XCTAssertEqual(LiveAcademicService.loginErrorMessage(code: "badCaptcha", body: ""), "验证码错误")
+        XCTAssertEqual(LiveAcademicService.errorCode(in: "http://x/login?errorCode=badCredentials"),
+                       "badCredentials")
+        // 学期默认选择
+        let termHTML = "<select id=\"xnm_sel\"><option value=\"2025\">2025-2026</option>"
+            + "<option value=\"2026\">2026-2027</option></select>"
+            + "<select id=\"xqm_sel\"><option value=\"3\">第1学期</option>"
+            + "<option value=\"12\">第2学期</option></select>"
+        XCTAssertEqual(LiveAcademicService.pickTerm(html: termHTML, kind: "kb").xnm, "2026")
+        XCTAssertEqual(LiveAcademicService.pickTerm(html: termHTML, kind: "kb").xqm, "3")
+        XCTAssertEqual(LiveAcademicService.pickTerm(html: termHTML, kind: "cj").xqm, "")
+        // 验证码 OCR 归一
+        XCTAssertEqual(CaptchaOCR.normalize(["a1b2"]), "a1b2")
+        XCTAssertNil(CaptchaOCR.normalize(["abc"]))
     }
 
     // MARK: - Keychain（独立 service，绝不碰真实凭据）
@@ -79,13 +125,14 @@ final class ZhikeTests: XCTestCase {
     }
 
     func testPeriodStartTimes() {
-        XCTAssertEqual(CourseSchedule.periodStart(period: 1), PeriodTime(hour: 8, minute: 0))
-        XCTAssertNotNil(CourseSchedule.periodStart(period: 12))
+        // 学校正式作息（与安卓 SECTION_TIMES 一致）：1节08:20，10节19:20-20:05
+        XCTAssertEqual(CourseSchedule.periodStart(period: 1), PeriodTime(hour: 8, minute: 20))
+        XCTAssertEqual(CourseSchedule.periodStart(period: 10), PeriodTime(hour: 19, minute: 20))
+        XCTAssertEqual(CourseSchedule.periodEnd(period: 10), PeriodTime(hour: 20, minute: 5))
         XCTAssertNil(CourseSchedule.periodStart(period: 0))
-        XCTAssertNil(CourseSchedule.periodStart(period: 13))
-        // 节次越靠后开始越晚
+        XCTAssertNil(CourseSchedule.periodStart(period: 11))
         var previous = -1
-        for period in 1...12 {
+        for period in 1...10 {
             let time = CourseSchedule.periodStart(period: period)
             XCTAssertNotNil(time)
             XCTAssertGreaterThan(time?.minutesOfDay ?? -1, previous)
@@ -122,7 +169,7 @@ final class ZhikeTests: XCTestCase {
     func testUpcomingStarts() {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
-        // 2026-12-28 是周一，07:00（UTC）时周一第 1 节（08:00）还没开始
+        // 2026-12-28 是周一，07:00（UTC）时周一第 1 节（08:20）还没开始
         let mondayMorning = calendar.date(from: DateComponents(
             year: 2026, month: 12, day: 28, hour: 7, minute: 0)) ?? Date()
         XCTAssertEqual(CourseSchedule.appWeekday(for: mondayMorning, calendar: calendar), 1)
@@ -137,6 +184,7 @@ final class ZhikeTests: XCTestCase {
         XCTAssertEqual(upcoming.first?.course.id, "m")
         XCTAssertEqual(calendar.component(.day, from: upcoming[0].start), 28)
         XCTAssertEqual(calendar.component(.hour, from: upcoming[0].start), 8)
+        XCTAssertEqual(calendar.component(.minute, from: upcoming[0].start), 20)
         XCTAssertEqual(upcoming.last?.course.id, "t")
         XCTAssertEqual(calendar.component(.day, from: upcoming[1].start), 29)
 
@@ -274,7 +322,8 @@ private final class SlowFirstFetchService: AcademicService {
     private let lock = NSLock()
     private var fetchCount = 0
 
-    func login(username: String, password: String) async throws {}
+    func fetchCaptcha() async throws -> Data { Data() }
+    func login(username: String, password: String, captcha: String) async throws {}
 
     func fetchCourses() async throws -> [Course] {
         lock.lock()

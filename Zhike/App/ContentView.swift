@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 import UserNotifications
 
-enum Tab: Int, CaseIterable {
+enum Tab: Int, CaseIterable, Hashable {
     case overview, schedule, freeRooms, grades, more
     var title: String {
         switch self {
@@ -32,23 +32,19 @@ struct ContentView: View {
     @State private var notificationStatus: UNAuthorizationStatus = .notDetermined
     @State private var refreshTapCount = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// iPad 全屏/横屏为 regular 走侧边栏；分屏变窄或 iPhone 为 compact 走胶囊底栏，
+    /// 随窗口尺寸自动切换，不做 iPhone 界面放大。
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
 
     var body: some View {
-        VStack(spacing: 0) {
-            topBar
-            Group {
-                switch tab {
-                case .overview: OverviewView()
-                case .schedule: ScheduleView()
-                case .freeRooms: FreeRoomsView()
-                case .grades: GradesView()
-                case .more: MoreView(showLogin: $showLogin)
-                }
+        Group {
+            if horizontalSizeClass == .regular {
+                splitView
+            } else {
+                compactView
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        // 底栏走 safeAreaInset 占位，内容区自动避让，不再靠各页底部 padding 硬凑。
-        .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar }
         .sensoryFeedback(.selection, trigger: tab)
         .sensoryFeedback(.impact(weight: .light), trigger: refreshTapCount)
         .sheet(isPresented: $showLogin) { LoginView() }
@@ -58,6 +54,74 @@ struct ContentView: View {
             get: { state.errorMessage != nil },
             set: { if !$0 { state.errorMessage = nil } }
         )) { Button("好", role: .cancel) {} } message: { Text(state.errorMessage ?? "") }
+    }
+
+    /// compact（iPhone / iPad 窄分屏）：保持原有顶栏 + 悬浮胶囊底栏。
+    private var compactView: some View {
+        VStack(spacing: 0) {
+            topBar
+            page
+        }
+        // 底栏走 safeAreaInset 占位，内容区自动避让，不再靠各页底部 padding 硬凑。
+        .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar }
+    }
+
+    /// regular（iPad 全屏/宽分屏）：NavigationSplitView 五栏侧边栏 + 详情。
+    /// .automatic 让系统决定竖屏时侧边栏是并排还是浮层（带系统切换按钮），
+    /// 横竖屏旋转与分屏拖拽都会自动重排。
+    private var splitView: some View {
+        NavigationSplitView(columnVisibility: $columnVisibility) {
+            List(selection: Binding<Tab?>(
+                get: { tab },
+                set: { if let newTab = $0 { tab = newTab } }
+            )) {
+                Section {
+                    ForEach(Tab.allCases, id: \.self) { item in
+                        Label(item.title, systemImage: item.icon(selected: tab == item))
+                            .tag(item)
+                    }
+                } footer: {
+                    if let updated = state.updatedAt {
+                        Text("更新于 \(updated.formatted(date: .omitted, time: .shortened))")
+                    }
+                }
+            }
+            .navigationTitle("知课")
+            .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 320)
+        } detail: {
+            page
+                // 详情列在部分 iPad 竖屏/侧边栏并排时会被系统报成 compact，
+                // 显式定为 regular，保证各页走 iPad 多列/整周网格布局；
+                // 列数与网格列宽仍按详情实际宽度自适应。
+                .environment(\.horizontalSizeClass, .regular)
+                .navigationTitle(tab.title)
+                .toolbar {
+                    if let updated = state.updatedAt {
+                        ToolbarItem(placement: .navigationBarLeading) {
+                            Text("更新于 \(updated.formatted(date: .omitted, time: .shortened))")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    ToolbarItemGroup(placement: .primaryAction) {
+                        refreshButton
+                        notificationButton
+                    }
+                }
+        }
+    }
+
+    @ViewBuilder
+    private var page: some View {
+        Group {
+            switch tab {
+            case .overview: OverviewView()
+            case .schedule: ScheduleView()
+            case .freeRooms: FreeRoomsView()
+            case .grades: GradesView()
+            case .more: MoreView(showLogin: $showLogin)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var topBar: some View {
@@ -70,42 +134,50 @@ struct ContentView: View {
                 }
             }
             Spacer()
-            Button {
-                guard !state.isLoading else { return }
-                refreshTapCount += 1
-                Task { await state.refresh() }
-            } label: {
-                Group {
-                    if state.isLoading {
-                        ProgressView()
-                    } else {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                }
-                .frame(width: 44, height: 44)
-                .background(.ultraThinMaterial, in: Circle())
-            }
-            .disabled(state.isLoading)
-            .accessibilityLabel(state.isLoading ? "正在刷新" : "刷新")
-            Button {
-                showNotifications = true
-                Task { await refreshNotificationStatus() }
-            } label: {
-                Image(systemName: notificationIcon)
-                    .frame(width: 44, height: 44)
-                    .background(.ultraThinMaterial, in: Circle())
-                    .overlay(alignment: .topTrailing) {
-                        if state.classReminder && notificationStatus == .denied {
-                            Circle().fill(Color.red)
-                                .frame(width: 9, height: 9)
-                                .offset(x: -6, y: 6)
-                        }
-                    }
-            }
-            .accessibilityLabel("通知状态")
+            refreshButton
+            notificationButton
         }
         .padding(.horizontal).padding(.vertical, 8)
         .background(.ultraThinMaterial)
+    }
+
+    private var refreshButton: some View {
+        Button {
+            guard !state.isLoading else { return }
+            refreshTapCount += 1
+            Task { await state.refresh() }
+        } label: {
+            Group {
+                if state.isLoading {
+                    ProgressView()
+                } else {
+                    Image(systemName: "arrow.clockwise")
+                }
+            }
+            .frame(width: 44, height: 44)
+            .background(.ultraThinMaterial, in: Circle())
+        }
+        .disabled(state.isLoading)
+        .accessibilityLabel(state.isLoading ? "正在刷新" : "刷新")
+    }
+
+    private var notificationButton: some View {
+        Button {
+            showNotifications = true
+            Task { await refreshNotificationStatus() }
+        } label: {
+            Image(systemName: notificationIcon)
+                .frame(width: 44, height: 44)
+                .background(.ultraThinMaterial, in: Circle())
+                .overlay(alignment: .topTrailing) {
+                    if state.classReminder && notificationStatus == .denied {
+                        Circle().fill(Color.red)
+                            .frame(width: 9, height: 9)
+                            .offset(x: -6, y: 6)
+                    }
+                }
+        }
+        .accessibilityLabel("通知状态")
     }
 
     private var notificationIcon: String {

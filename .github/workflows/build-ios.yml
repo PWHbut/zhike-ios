@@ -15,7 +15,11 @@ jobs:
 
   # 单元测试：单 runner，动态挑一台可用的 iPhone 模拟器跑 xcodebuild test。
   test:
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
@@ -35,7 +39,8 @@ jobs:
           xcodebuild test \
             -project Zhike.xcodeproj -scheme Zhike \
             -destination "platform=iOS Simulator,id=$SIM_ID" \
-            -derivedDataPath "$RUNNER_TEMP/DerivedDataTests"
+            -derivedDataPath "$RUNNER_TEMP/DerivedDataTests" \
+            CODE_SIGNING_ALLOWED=NO
 
   build:
     strategy:

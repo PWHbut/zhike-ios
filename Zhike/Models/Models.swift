@@ -71,22 +71,63 @@ enum CourseSchedule {
         appWeekday(fromCalendarWeekday: calendar.component(.weekday, from: date))
     }
 
-    /// 默认节次开始时间表（第 1...12 节）。教务移植时须按学校正式作息表校准，
-    /// 上课提醒的触发时刻以此表为准。
+    /// 学校正式作息（与安卓版 urp.py SECTION_TIMES/SECTION_END 单一真源一致，
+    /// 来源为真实课表作息截图）：全天 10 节，每节 45 分钟。
     static let periodStartTimes: [Int: PeriodTime] = [
-        1: PeriodTime(hour: 8, minute: 0),
-        2: PeriodTime(hour: 8, minute: 55),
-        3: PeriodTime(hour: 10, minute: 0),
-        4: PeriodTime(hour: 10, minute: 55),
-        5: PeriodTime(hour: 14, minute: 0),
-        6: PeriodTime(hour: 14, minute: 55),
-        7: PeriodTime(hour: 16, minute: 0),
-        8: PeriodTime(hour: 16, minute: 55),
-        9: PeriodTime(hour: 19, minute: 0),
-        10: PeriodTime(hour: 19, minute: 55),
-        11: PeriodTime(hour: 20, minute: 50),
-        12: PeriodTime(hour: 21, minute: 45)
+        1: PeriodTime(hour: 8, minute: 20), 2: PeriodTime(hour: 9, minute: 10),
+        3: PeriodTime(hour: 10, minute: 15), 4: PeriodTime(hour: 11, minute: 5),
+        5: PeriodTime(hour: 14, minute: 0), 6: PeriodTime(hour: 14, minute: 50),
+        7: PeriodTime(hour: 15, minute: 55), 8: PeriodTime(hour: 16, minute: 45),
+        9: PeriodTime(hour: 18, minute: 30), 10: PeriodTime(hour: 19, minute: 20)
     ]
+    static let periodEndTimes: [Int: PeriodTime] = [
+        1: PeriodTime(hour: 9, minute: 5), 2: PeriodTime(hour: 9, minute: 55),
+        3: PeriodTime(hour: 11, minute: 0), 4: PeriodTime(hour: 11, minute: 50),
+        5: PeriodTime(hour: 14, minute: 45), 6: PeriodTime(hour: 15, minute: 35),
+        7: PeriodTime(hour: 16, minute: 40), 8: PeriodTime(hour: 17, minute: 30),
+        9: PeriodTime(hour: 19, minute: 15), 10: PeriodTime(hour: 20, minute: 5)
+    ]
+    /// 开学第一周周一（与安卓 TERM_FIRST_MONDAY 一致），用于算当前教学周。
+    static let termFirstMonday: [String: (Int, Int, Int)] = ["2026-2027-1": (2026, 8, 31)]
+
+    static func periodEnd(period: Int) -> PeriodTime? { periodEndTimes[period] }
+
+    /// 当前教学周（1...24）；无开学日数据或未开学返回 0。
+    static func currentWeek(on date: Date = Date(), calendar: Calendar = .current) -> Int {
+        let starts = termFirstMonday.values.compactMap {
+            calendar.date(from: DateComponents(year: $0.0, month: $0.1, day: $0.2))
+        }
+        guard let first = starts.min(by: { abs($0.timeIntervalSince(date)) < abs($1.timeIntervalSince(date)) }),
+              abs(first.timeIntervalSince(date)) <= 200 * 86400 else { return 0 }
+        let delta = calendar.dateComponents([.day], from: calendar.startOfDay(for: first),
+                                            to: calendar.startOfDay(for: date)).day ?? -1
+        guard delta >= 0 else { return 0 }
+        return min(max(delta / 7 + 1, 1), 24)
+    }
+
+    /// 周次串解析："1-16周"、"5,7,10-18周"、单双周标记忽略 -> 周集合。
+    static func parseWeeks(_ weeks: String) -> Set<Int> {
+        var out = Set<Int>()
+        let cleaned = weeks.replacingOccurrences(of: "周", with: "")
+            .replacingOccurrences(of: "单", with: "").replacingOccurrences(of: "双", with: "")
+        for part in cleaned.replacingOccurrences(of: "，", with: ",").split(separator: ",") {
+            let p = part.trimmingCharacters(in: .whitespaces)
+            if p.contains("-") {
+                let ab = p.split(separator: "-").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+                if ab.count == 2, ab[0] <= ab[1], ab[1] - ab[0] < 40 { out.formUnion(ab[0]...ab[1]) }
+            } else if let n = Int(p) { out.insert(n) }
+        }
+        return out
+    }
+
+    /// 课程在指定日期是否上课（星期对 + 周次含当前周；周次为空视为每周）。
+    static func isActive(_ course: Course, on date: Date, calendar: Calendar = .current) -> Bool {
+        guard course.weekday == appWeekday(for: date, calendar: calendar) else { return false }
+        let weeks = parseWeeks(course.weeks)
+        if weeks.isEmpty { return true }
+        let week = currentWeek(on: date, calendar: calendar)
+        return week == 0 || weeks.contains(week)
+    }
 
     /// 某节次的开始时刻；节次不在时间表内返回 nil。
     static func periodStart(period: Int) -> PeriodTime? {
@@ -106,6 +147,16 @@ enum CourseSchedule {
         return calendar.date(from: comps)
     }
 
+    /// 课程在指定日期当天的下课时刻（最后一节结束）；不符返回 nil。
+    static func endDate(for course: Course, onDayContaining day: Date,
+                        calendar: Calendar = .current) -> Date? {
+        guard course.weekday == appWeekday(for: day, calendar: calendar),
+              let time = periodEnd(period: course.endPeriod) else { return nil }
+        var comps = calendar.dateComponents([.year, .month, .day], from: day)
+        comps.hour = time.hour; comps.minute = time.minute; comps.second = 0
+        return calendar.date(from: comps)
+    }
+
     /// 未来 `days` 天内每门课的下一次上课开始时刻（已开始/已过的课次顺延到下周），
     /// 按开始时刻升序。供上课提醒排程使用。
     static func upcomingStarts(courses: [Course], from now: Date, days: Int = 7,
@@ -115,7 +166,7 @@ enum CourseSchedule {
         for course in courses {
             // 逐日找这门课在窗口内的第一次开课（含今天与第 days 天，取 >now 且 <=horizon）。
             for offset in 0...days {
-                guard let day = calendar.date(byAdding: .day, value: offset, to: now),
+                guard let day = calendar.date(byAdding: .day, value: offset, to: now), isActive(course, on: day, calendar: calendar),
                       let start = startDate(for: course, onDayContaining: day, calendar: calendar) else { continue }
                 if start > now && start <= horizon {
                     result.append((course: course, start: start))
