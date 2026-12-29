@@ -1,23 +1,64 @@
 name: build-ios
+
+# 侧载路线：无签名构建真机版，打包未签名 IPA，
+# 用户用 AltStore / SideStore 以自己的免费 Apple ID 重签名安装（7 天续签）。
+# 不上架 App Store、不走 TestFlight，无需付费开发者账号。
 on:
   workflow_dispatch:
   push:
     branches: [main]
+
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+
       - name: Install XcodeGen
         run: brew install xcodegen
+
       - name: Generate project
         run: xcodegen generate
-      - name: Build (unsigned, simulator)
+
+      - name: Build (unsigned, device)
         run: |
           xcodebuild -project Zhike.xcodeproj -scheme Zhike \
-            -destination 'generic/platform=iOS Simulator' \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
             build
-      # 真机/TestFlight 打包需 Apple Developer 账号：
-      # 在仓库 Secrets 配置证书与描述文件后，改用 archive + exportArchive，
-      # 再用 altool / App Store Connect API 上传 TestFlight。
+
+      - name: Package unsigned IPA
+        run: |
+          APP="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/Zhike.app"
+          test -d "$APP"
+          test -x "$APP/Zhike"
+          rm -rf "$RUNNER_TEMP/Payload" "$GITHUB_WORKSPACE/Zhike-unsigned.ipa"
+          mkdir -p "$RUNNER_TEMP/Payload"
+          cp -R "$APP" "$RUNNER_TEMP/Payload/"
+          (cd "$RUNNER_TEMP" && zip -qry "$GITHUB_WORKSPACE/Zhike-unsigned.ipa" Payload)
+          unzip -l "$GITHUB_WORKSPACE/Zhike-unsigned.ipa" | head -20
+          ls -lh "$GITHUB_WORKSPACE/Zhike-unsigned.ipa"
+          shasum -a 256 "$GITHUB_WORKSPACE/Zhike-unsigned.ipa"
+
+      # 用滚动预发布 sideload 的 Release 资产分发，不占 Actions artifact 存储配额。
+      - name: Publish IPA to rolling sideload release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view sideload --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create sideload --repo "$GITHUB_REPOSITORY" \
+              --prerelease --title "知课 iOS 侧载包（未签名）" \
+              --notes "未签名 IPA，用 AltStore / SideStore 以自己的 Apple ID 重签名安装。免费账号 7 天需续签。"
+          fi
+          gh release upload sideload Zhike-unsigned.ipa \
+            --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit sideload --repo "$GITHUB_REPOSITORY" \
+            --notes "未签名 IPA（commit $GITHUB_SHA），用 AltStore / SideStore 以自己的 Apple ID 重签名安装。免费账号 7 天需续签、最多同时侧载 3 个 App。"
