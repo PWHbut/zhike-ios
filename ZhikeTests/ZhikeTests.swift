@@ -83,7 +83,8 @@ final class ZhikeTests: XCTestCase {
         XCTAssertEqual(LiveAcademicService.pickTerm(html: termHTML, kind: "kb").xqm, "3")
         XCTAssertEqual(LiveAcademicService.pickTerm(html: termHTML, kind: "cj").xqm, "")
         // 验证码 OCR 归一
-        XCTAssertEqual(CaptchaOCR.normalize(["a1b2"]), "a1b2")
+        XCTAssertEqual(CaptchaOCR.normalize(["a1c2"]), "a1c2")
+        XCTAssertEqual(CaptchaOCR.normalize(["o1i2"]), "0112")
         XCTAssertNil(CaptchaOCR.normalize(["abc"]))
         XCTAssertFalse(CaptchaOCR.Result(code: "a1b2", confidence: 0.2).isReliable)
         XCTAssertTrue(CaptchaOCR.Result(code: "a1b2", confidence: 0.9).isReliable)
@@ -297,8 +298,8 @@ final class ZhikeTests: XCTestCase {
 
         state.logout()
         XCTAssertFalse(state.isLoggedIn)
-        XCTAssertFalse(state.hasSavedCredentials)
-        XCTAssertEqual(state.username, "")
+        XCTAssertTrue(state.hasSavedCredentials)
+        XCTAssertEqual(state.username, "2026001")
         XCTAssertNil(state.updatedAt)
         XCTAssertTrue(state.courses.isEmpty)
         XCTAssertTrue(state.grades.isEmpty)

@@ -1,13 +1,14 @@
 import Foundation
 import SwiftUI
+import UserNotifications
 import WidgetKit
 
 @MainActor
 final class AppState: ObservableObject {
     @Published var isLoggedIn = false
     @Published var username = ""
-    /// Keychain 里是否有已保存凭据（供登录页决定是否显示生物识别入口）。
-    /// 有凭据不等于已登录：启动时不自动登录，必须经密码或生物识别。
+    /// Keychain 里是否有已保存凭据（供登录页决定是否显示解锁登录入口）。
+    /// 有凭据不等于已登录：启动时不自动登录，必须经账号密码或解锁登录。
     @Published private(set) var hasSavedCredentials = false
     @Published var courses: [Course] = []
     @Published var grades: [Grade] = []
@@ -15,6 +16,11 @@ final class AppState: ObservableObject {
     @Published var freeRooms: [FreeRoom] = []
     @Published var isLoading = false
     @Published var errorMessage: String?
+    /// 登录页内就地显示的错误（S3）：登录 sheet 呈现时父视图 alert 无法叠加，
+    /// 登录/验证码/解锁失败一律写这里，由 LoginView 内联呈现，不靠父视图弹窗。
+    @Published var loginErrorMessage: String?
+    /// 会话失效时置 true，ContentView 观察到即弹出登录页（G5），弹出后复位。
+    @Published var showLoginPrompt = false
     @Published var updatedAt: Date?
     /// 小组件共享是否成功（写后回读校验）；失败时界面如实提示，不假装已同步。
     @Published private(set) var widgetShareOK: Bool?
@@ -31,7 +37,8 @@ final class AppState: ObservableObject {
         didSet {
             defaults.set(liveActivity, forKey: Keys.liveActivity)
             if liveActivity {
-                if liveActivity { Task { await LiveActivityManager.startOrUpdate(courses: courses) } }
+                // 未登录不挂灵动岛（S2：未登录不渲染缓存，锁屏同理）。
+                if isLoggedIn { Task { await LiveActivityManager.startOrUpdate(courses: courses) } }
             } else {
                 Task { await LiveActivityManager.endAll() }
             }
@@ -62,6 +69,10 @@ final class AppState: ObservableObject {
         static let cache = "zk.cache.v1"
     }
 
+    /// 冷启动读到的本地缓存先扣在这里、不进已发布数组（S2）：未登录时各页
+    /// 无从渲染缓存；登录成功且学号与缓存归属一致后才恢复作刷新兜底。
+    private var pendingCache: Cache?
+
     private let service: AcademicService
     private let defaults: UserDefaults
     private let keychainService: String
@@ -87,8 +98,9 @@ final class AppState: ObservableObject {
         liveActivity = defaults.object(forKey: Keys.liveActivity) as? Bool ?? true
         reminderMinutes = min(max(defaults.object(forKey: Keys.reminderMinutes) as? Int ?? 15, 0), 60)
 
-        // 只预填学号、暴露"有已保存凭据"，不自动登录（否则绕过 Face ID）。
-        loadCache()
+        // 只预填学号、暴露"有已保存凭据"，不自动登录（否则绕过解锁登录）。
+        // 缓存只读进 pendingCache 不发布（S2），未登录不渲染上次的课表/成绩/考试。
+        pendingCache = Self.readCache(defaults: defaults, key: Keys.cache)
         if let saved = KeychainStore.load(service: keychainService) {
             username = saved.username
             hasSavedCredentials = true
@@ -98,10 +110,10 @@ final class AppState: ObservableObject {
     func login(username: String, password: String, captcha: String = "") async {
         let name = username.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, !password.isEmpty else {
-            errorMessage = "账号或密码为空"
+            loginErrorMessage = "账号或密码为空"
             return
         }
-        isLoading = true; errorMessage = nil
+        isLoading = true; errorMessage = nil; loginErrorMessage = nil
         defer { isLoading = false }
         do {
             try await service.login(username: name, password: password, captcha: captcha)
@@ -109,12 +121,14 @@ final class AppState: ObservableObject {
             hasSavedCredentials = saved
             self.username = name
             isLoggedIn = true
+            restorePendingCache(for: name)
             await refresh()
-            if !saved && errorMessage == nil {
+            if !saved && isLoggedIn && errorMessage == nil {
                 errorMessage = "登录成功，但凭据保存失败，下次打开需重新输入密码"
             }
         } catch {
-            errorMessage = error.localizedDescription
+            // 登录失败就地显示在登录页内（S3），不写父视图 alert 用的 errorMessage。
+            loginErrorMessage = error.localizedDescription
         }
     }
 
@@ -122,39 +136,69 @@ final class AppState: ObservableObject {
         try await service.fetchCaptcha()
     }
 
-    /// 生物识别解锁：验证通过后用已保存凭据真正登录教务，成功才置 isLoggedIn。
+    /// 解锁登录：Face ID/Touch ID 验证，失败时系统提供设备密码回退
+    /// （.deviceOwnerAuthentication，文案须如实写明含密码回退，G14）；
+    /// 验证通过后用已保存凭据真正登录教务，成功才置 isLoggedIn。
+    /// 失败/取消一律在登录页内给明确提示（loginErrorMessage），不静默返回。
     func biometricUnlock() async -> Bool {
-        guard biometricLogin, let saved = KeychainStore.load(service: keychainService) else {
+        guard biometricLogin else {
+            loginErrorMessage = "解锁登录已在「更多」中关闭，请输入账号密码登录"
             return false
         }
-        guard await BiometricAuth.authenticate() else { return false }
-        isLoading = true; errorMessage = nil
+        guard let saved = KeychainStore.load(service: keychainService) else {
+            loginErrorMessage = "尚未保存登录凭据，请先输入账号密码登录一次"
+            return false
+        }
+        switch await BiometricAuth.authenticate() {
+        case .success:
+            break
+        case .cancelled:
+            loginErrorMessage = "已取消解锁，可重试，或输入账号密码登录"
+            return false
+        case .failed(let message):
+            loginErrorMessage = message
+            return false
+        }
+        isLoading = true; errorMessage = nil; loginErrorMessage = nil
         defer { isLoading = false }
         do {
             try await service.loginAutoCaptcha(username: saved.username, password: saved.password)
             username = saved.username
             hasSavedCredentials = true
             isLoggedIn = true
+            restorePendingCache(for: saved.username)
             await refresh()
-            return true
+            // refresh 若判定会话失效会落回未登录并写登录页提示，此时不算解锁成功。
+            return isLoggedIn
         } catch {
-            errorMessage = error.localizedDescription
+            loginErrorMessage = error.localizedDescription
             return false
         }
     }
 
+    /// 退出登录（G4）：只清登录态与本机数据（课表/成绩/考试/空闲教室缓存、
+    /// 小组件共享、灵动岛、已排提醒），保留 Keychain 凭据与学号预填，
+    /// 供下次解锁登录（Face ID/Touch ID/设备密码）直接使用。
     func logout() {
         refreshGeneration += 1        // 使进行中的 refresh 结果作废，不回填已清数据
         reminderGeneration += 1
-        KeychainStore.clear(service: keychainService)
-        hasSavedCredentials = false
         isLoggedIn = false
         isLoading = false
-        username = ""
         updatedAt = nil
         errorMessage = nil
+        loginErrorMessage = nil
+        showLoginPrompt = false
         courses = []; grades = []; exams = []; freeRooms = []
+        pendingCache = nil
         defaults.removeObject(forKey: Keys.cache)
+        // 凭据保留：以 Keychain 实际内容为准回填预填学号与入口可见性。
+        if let saved = KeychainStore.load(service: keychainService) {
+            username = saved.username
+            hasSavedCredentials = true
+        } else {
+            username = ""
+            hasSavedCredentials = false
+        }
         Task { await LiveActivityManager.endAll() }
         clearWidgetShared()
         NotificationManager.cancelAll()
@@ -172,54 +216,103 @@ final class AppState: ObservableObject {
         // 其余域照常更新，不整页陪葬。全部失败才报错且缓存不动。
         var failures: [String] = []
         var succeeded = 0
+        // 数据抓取阶段抛 loginFailed 即教务会话失效（服务层口径），
+        // 按错误类型分类、不靠文案匹配（G5）。
+        var sessionExpired = false
+        func note(_ domain: String, _ error: Error) {
+            if let academicError = error as? AcademicError,
+               case .loginFailed = academicError { sessionExpired = true }
+            failures.append("\(domain)：\(error.localizedDescription)")
+        }
         do { let value = try await service.fetchCourses()
              guard generation == refreshGeneration else { return }
              courses = value; succeeded += 1
-        } catch { failures.append("课表：\(error.localizedDescription)") }
+        } catch { note("课表", error) }
         do { let value = try await service.fetchGrades()
              guard generation == refreshGeneration else { return }
              grades = value; succeeded += 1
-        } catch { failures.append("成绩：\(error.localizedDescription)") }
+        } catch { note("成绩", error) }
         do { let value = try await service.fetchExams()
              guard generation == refreshGeneration else { return }
              exams = value; succeeded += 1
-        } catch { failures.append("考试：\(error.localizedDescription)") }
+        } catch { note("考试", error) }
         do { let value = try await service.fetchFreeRooms()
              guard generation == refreshGeneration else { return }
              freeRooms = value; succeeded += 1
-        } catch { failures.append("空闲教室：\(error.localizedDescription)") }
+        } catch { note("空闲教室", error) }
         guard generation == refreshGeneration else { return }
         if succeeded > 0 {
-            updatedAt = Date()
+            // 「更新于」只在四域全成功时推进（G3）；部分成功照常落缓存/共享/
+            // 重排提醒，但新鲜度时间不冒充全量已更新。
+            if failures.isEmpty { updatedAt = Date() }
             saveCache()
-            shareToWidget()
-            Task { await LiveActivityManager.startOrUpdate(courses: courses) }
-            await rescheduleClassReminders()
+            // 会话已失效时不再共享/挂灵动岛/排提醒（随即按未登录清理，见下），
+            // 也避免与清理动作竞态把已结束的灵动岛重新挂上。
+            if !sessionExpired {
+                shareToWidget()
+                // 灵动岛开关关则不挂（S1），与回前台路径同一口径。
+                if liveActivity {
+                    Task { await LiveActivityManager.startOrUpdate(courses: courses) }
+                }
+                await rescheduleClassReminders()
+            }
         }
-        if !failures.isEmpty {
+        if sessionExpired {
+            // 会话失效（G5）：落回未登录态（各页随即只显示登录引导、不渲染
+            // 缓存，S2），清掉锁屏/小组件/已排提醒等登录态外显，弹登录页
+            // 重新登录（凭据已保留，可解锁登录）；原因写进登录页内提示（S3），
+            // 不再叠父视图 alert。内存与本地缓存保留，同一学号重登后作兜底。
+            pendingCache = Cache(courses: courses, grades: grades, exams: exams,
+                                 freeRooms: freeRooms, updatedAt: updatedAt,
+                                 username: username.isEmpty ? nil : username)
+            courses = []; grades = []; exams = []; freeRooms = []
+            updatedAt = nil
+            isLoggedIn = false
+            reminderGeneration += 1
+            Task { await LiveActivityManager.endAll() }
+            clearWidgetShared()
+            NotificationManager.cancelAll()
+            loginErrorMessage = "教务会话已失效，请重新登录"
+            showLoginPrompt = true
+        } else if !failures.isEmpty {
             errorMessage = failures.joined(separator: "\n")
-                + (succeeded > 0 ? "\n（其余数据已更新，失败部分保留本地缓存）" : "\n（已保留本地缓存）")
+                + (succeeded > 0
+                   ? "\n（其余数据已更新，失败部分保留本地缓存；「更新于」未推进）"
+                   : "\n（已保留本地缓存）")
         }
     }
 
-    // MARK: - 本地缓存（冷启动先画缓存，刷新失败不丢）
+    // MARK: - 本地缓存（未登录不发布，登录成功后恢复作刷新兜底）
 
     private struct Cache: Codable {
         var courses: [Course]; var grades: [Grade]
         var exams: [Exam]; var freeRooms: [FreeRoom]; var updatedAt: Date?
+        /// 缓存归属学号；旧版缓存无此字段解码为 nil，归属不明则不恢复（防串号）。
+        var username: String?
     }
 
     private func saveCache() {
         let cache = Cache(courses: courses, grades: grades, exams: exams,
-                          freeRooms: freeRooms, updatedAt: updatedAt)
+                          freeRooms: freeRooms, updatedAt: updatedAt,
+                          username: username.isEmpty ? nil : username)
         if let data = try? JSONEncoder().encode(cache) {
             defaults.set(data, forKey: Keys.cache)
         }
     }
 
-    private func loadCache() {
-        guard let data = defaults.data(forKey: Keys.cache),
-              let cache = try? JSONDecoder().decode(Cache.self, from: data) else { return }
+    private static func readCache(defaults: UserDefaults, key: String) -> Cache? {
+        guard let data = defaults.data(forKey: key) else { return nil }
+        return try? JSONDecoder().decode(Cache.self, from: data)
+    }
+
+    /// 登录成功后才把扣住的缓存恢复进已发布数组（S2），且仅当学号与缓存
+    /// 归属一致；恢复后随即 refresh 全量覆盖，刷新失败时作已登录兜底。
+    private func restorePendingCache(for name: String) {
+        guard let cache = pendingCache, cache.username == name else {
+            pendingCache = nil
+            return
+        }
+        pendingCache = nil
         courses = cache.courses; grades = cache.grades
         exams = cache.exams; freeRooms = cache.freeRooms
         updatedAt = cache.updatedAt
@@ -249,6 +342,20 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// 回前台/启动时复核通知权限（G9）：用户在系统设置里关掉通知后，
+    /// 上课提醒开关回弹为关并取消已排提醒，不留「开关开着却收不到」的假开启。
+    /// 返回最新权限状态，供铃铛/横幅同步显示。静默回弹，不弹窗打扰。
+    @discardableResult
+    func reconcileNotificationPermission() async -> UNAuthorizationStatus {
+        let status = await NotificationManager.authorizationStatus()
+        if classReminder, status == .denied {
+            reminderGeneration += 1
+            classReminder = false
+            await NotificationManager.cancelClassReminders()
+        }
+        return status
+    }
+
     /// 按当前课表重排未来 7 天的上课提醒：先取消旧的，再按节次时间表排新的。
     /// 开关关/未登录/无通知权限时只取消不排，避免假开启与无权限排程。
     func rescheduleClassReminders() async {
@@ -258,7 +365,7 @@ final class AppState: ObservableObject {
         guard generation == reminderGeneration, classReminder, isLoggedIn else { return }
         let status = await NotificationManager.authorizationStatus()
         guard generation == reminderGeneration, classReminder, isLoggedIn,
-              status == .authorized || status == .provisional else { return }
+              NotificationManager.isAuthorized(status) else { return }
         for item in CourseSchedule.upcomingStarts(courses: courses, from: Date(), days: 7) {
             NotificationManager.scheduleClassReminder(course: item.course, start: item.start,
                                                       minutesBefore: reminderMinutes)

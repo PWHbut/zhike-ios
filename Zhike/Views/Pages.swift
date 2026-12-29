@@ -19,6 +19,8 @@ private let courseColors: [Color] = [.blue, .teal, .orange, .purple, .pink, .gre
 
 struct CourseRow: View {
     let course: Course
+    /// 本周不上的课弱化显示（课表「突出本周」开启时），并标注「本周不上」。
+    var dimmed: Bool = false
     /// colorIndex 可能为负数（服务端/旧数据），直接取模会得到负下标崩溃，做安全取模。
     private var color: Color {
         courseColors[course.safeColorIndex(paletteCount: courseColors.count)]
@@ -36,11 +38,15 @@ struct CourseRow: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Text(course.weeks).font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                if dimmed {
+                    Text("本周不上").font(.caption.bold()).foregroundStyle(.orange)
+                }
             }
             Spacer()
         }
         .padding(12)
         .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+        .opacity(dimmed ? 0.45 : 1)
         .accessibilityElement(children: .combine)
         .contextMenu {
             Button {
@@ -58,8 +64,40 @@ struct CourseRow: View {
     }
 }
 
+/// 未登录引导（S2+S6）：未登录时各数据页只显示此卡 + 登录按钮，
+/// 不渲染本地缓存的课表/成绩/考试/空闲教室。
+struct LoginGuideView: View {
+    @EnvironmentObject var state: AppState
+    let onLogin: () -> Void
+    var body: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "graduationcap.circle")
+                .font(.largeTitle).foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Text("尚未登录教务").font(.headline)
+            Text("登录后查看课表、成绩、考试与空闲教室。未登录时不显示本地缓存数据。")
+                .font(.subheadline).foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("登录教务", action: onLogin)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+            if state.hasSavedCredentials && state.biometricLogin && BiometricAuth.canUnlock {
+                Text("已保留登录凭据，可用\(BiometricAuth.kindName)或设备密码解锁登录")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentWidthLimit()
+    }
+}
+
 struct OverviewView: View {
     @EnvironmentObject var state: AppState
+    @Binding var showLogin: Bool
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     /// regular（iPad）按可用宽度自适应多列；compact 保持单列。
@@ -74,12 +112,16 @@ struct OverviewView: View {
         state.exams.filter { $0.date >= Date() }.sorted { $0.date < $1.date }
     }
     var body: some View {
+        if !state.isLoggedIn {
+            LoginGuideView { showLogin = true }
+        } else {
+            overviewBody
+        }
+    }
+
+    private var overviewBody: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                if !state.isLoggedIn {
-                    Label("尚未登录教务，登录后同步真实课表、成绩与考试", systemImage: "info.circle")
-                        .font(.subheadline).foregroundStyle(.secondary)
-                }
                 Text("今日课程").font(.headline)
                 if state.todayCourses.isEmpty {
                     Text("今天没有课").foregroundStyle(.secondary)
@@ -128,12 +170,25 @@ struct ExamCard: View {
 
 struct ScheduleView: View {
     @EnvironmentObject var state: AppState
+    @Binding var showLogin: Bool
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     /// 默认选中今天（1=周一 ... 7=周日），而不是写死周一。
     @State private var weekday: Int = CourseSchedule.appWeekday(for: Date())
+    /// 突出本周（默认开）：本周不上的课弱化并标注，不隐藏，避免误以为没课。
+    @State private var highlightCurrentWeek = true
     private let names = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+    private var currentWeek: Int { CourseSchedule.currentWeek() }
     @State private var notificationStatus: UNAuthorizationStatus = .notDetermined
     var body: some View {
+        if !state.isLoggedIn {
+            LoginGuideView { showLogin = true }
+        } else {
+            schedulePage
+        }
+    }
+
+    private var schedulePage: some View {
         VStack(spacing: 0) {
             if state.classReminder && notificationStatus == .denied {
                 HStack(spacing: 8) {
@@ -146,16 +201,36 @@ struct ScheduleView: View {
                 .padding(.horizontal).padding(.vertical, 10)
                 .background(Color.orange.opacity(0.15))
             }
+            // 当前教学周 + 突出本周开关（默认开，弱化非本周课）。
+            HStack(spacing: 12) {
+                Label(currentWeek > 0 ? "当前第 \(currentWeek) 周" : "当前教学周未知",
+                      systemImage: "calendar")
+                    .font(.subheadline.bold())
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Toggle("突出本周", isOn: $highlightCurrentWeek)
+                    .font(.subheadline)
+                    .fixedSize()
+                    .disabled(currentWeek == 0)
+            }
+            .padding(.horizontal).padding(.vertical, 8)
             scheduleBody
         }
-        .task { notificationStatus = await NotificationManager.authorizationStatus() }
+        .task { notificationStatus = await state.reconcileNotificationPermission() }
+        // 回前台复核权限（G9）：系统设置里关掉通知后横幅与开关立即对齐。
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                Task { notificationStatus = await state.reconcileNotificationPermission() }
+            }
+        }
     }
 
     @ViewBuilder
     private var scheduleBody: some View {
         if horizontalSizeClass == .regular {
             // iPad：周一至周日整周网格一屏看全，不再逐日切换。
-            WeekGridView(courses: state.courses, names: names)
+            WeekGridView(courses: state.courses, names: names,
+                         currentWeek: currentWeek, highlightCurrentWeek: highlightCurrentWeek)
                 .refreshable { await state.refresh() }
         } else {
             compactBody
@@ -173,7 +248,11 @@ struct ScheduleView: View {
                     let list = state.courses.filter { $0.weekday == weekday }
                         .sorted { $0.startPeriod < $1.startPeriod }
                     if list.isEmpty { Text("这一天没有课").foregroundStyle(.secondary).padding(.top, 40) }
-                    ForEach(list) { (course: Course) in CourseRow(course: course) }
+                    ForEach(list) { (course: Course) in
+                        CourseRow(course: course,
+                                  dimmed: highlightCurrentWeek
+                                      && !CourseSchedule.isInWeek(course, week: currentWeek))
+                    }
                 }
                 .padding()
             }
@@ -189,12 +268,17 @@ struct ScheduleView: View {
 struct WeekGridView: View {
     let courses: [Course]
     let names: [String]
+    var currentWeek: Int = 0
+    var highlightCurrentWeek: Bool = true
 
-    private let railWidth: CGFloat = 48
-    private let headerHeight: CGFloat = 38
-    private let rowHeight: CGFloat = 66
+    // 尺寸随 Dynamic Type 缩放（ScaledMetric），大字号下行高/列宽跟着长，
+    // 课程块文字不被写死行高裁掉；宽度不足时横向滚动兜底（见 body）。
+    @ScaledMetric(relativeTo: .caption) private var railWidth: CGFloat = 48
+    @ScaledMetric(relativeTo: .subheadline) private var headerHeight: CGFloat = 38
+    @ScaledMetric(relativeTo: .caption) private var rowHeight: CGFloat = 66
     private let spacing: CGFloat = 6
-    private let minColumnWidth: CGFloat = 112
+    @ScaledMetric(relativeTo: .caption) private var minColumnWidth: CGFloat = 112
+    @ScaledMetric(relativeTo: .caption) private var maxColumnWidth: CGFloat = 180
 
     private var todayWeekday: Int { CourseSchedule.appWeekday(for: Date()) }
 
@@ -207,7 +291,7 @@ struct WeekGridView: View {
         GeometryReader { geo in
             let available = geo.size.width - 32  // 左右各 16 padding
             let fitted = (available - railWidth - spacing * 7) / 7
-            let columnWidth = min(180, max(minColumnWidth, fitted))  // 大屏限宽，防列被拉伸
+            let columnWidth = min(maxColumnWidth, max(minColumnWidth, fitted))  // 大屏限宽，防列被拉伸
             let gridWidth = railWidth + spacing * 7 + columnWidth * 7
             let gridHeight = headerHeight + spacing
                 + CGFloat(maxPeriod) * rowHeight + CGFloat(maxPeriod - 1) * spacing
@@ -289,7 +373,9 @@ struct WeekGridView: View {
                     $0.weekday == course.weekday && $0.startPeriod == course.startPeriod
                         && $0.id < course.id
                 }.count
-                CourseGridCard(course: course)
+                CourseGridCard(course: course,
+                               dimmed: highlightCurrentWeek
+                                   && !CourseSchedule.isInWeek(course, week: currentWeek))
                     .frame(width: columnWidth - CGFloat(min(lane, 3)) * 6,
                            height: CGFloat(span) * rowHeight + CGFloat(span - 1) * spacing)
                     .offset(x: x(forWeekday: course.weekday, columnWidth: columnWidth)
@@ -303,20 +389,31 @@ struct WeekGridView: View {
 /// 整周网格里的课程块：课名、教室、教师、节次，颜色与列表一致（同课同色）。
 struct CourseGridCard: View {
     let course: Course
+    /// 本周不上的课弱化显示（与 compact 列表同一口径）。
+    var dimmed: Bool = false
     private var color: Color {
         courseColors[course.safeColorIndex(paletteCount: courseColors.count)]
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
+            // 宁小勿切：课名/教室/教师允许换行 + 缩小字号，不单行截断；
+            // 行高已随字阶缩放（WeekGridView 的 ScaledMetric）。
             Text(course.name).font(.caption.bold())
-                .lineLimit(3)
+                .minimumScaleFactor(0.7)
+                .fixedSize(horizontal: false, vertical: true)
             Text(course.room).font(.caption2).foregroundStyle(.secondary)
-                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .fixedSize(horizontal: false, vertical: true)
             Text("\(course.teacher) · 第\(course.startPeriod)-\(course.endPeriod)节")
                 .font(.caption2).foregroundStyle(.secondary)
-                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .fixedSize(horizontal: false, vertical: true)
+            if dimmed {
+                Text("本周不上").font(.caption2.bold()).foregroundStyle(.orange)
+            }
             Spacer(minLength: 0)
         }
+        .opacity(dimmed ? 0.45 : 1)
         .padding(6)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(color.opacity(0.18), in: RoundedRectangle(cornerRadius: 10))
@@ -325,7 +422,7 @@ struct CourseGridCard: View {
         }
         .clipped()
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(course.name)，第\(course.startPeriod)到\(course.endPeriod)节，\(course.room)，\(course.teacher)")
+        .accessibilityLabel("\(course.name)，第\(course.startPeriod)到\(course.endPeriod)节，\(course.room)，\(course.teacher)\(dimmed ? "，本周不上" : "")")
         .contextMenu {
             Button {
                 UIPasteboard.general.string =
@@ -344,6 +441,7 @@ struct CourseGridCard: View {
 
 struct FreeRoomsView: View {
     @EnvironmentObject var state: AppState
+    @Binding var showLogin: Bool
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var building = "全部"
 
@@ -361,6 +459,14 @@ struct FreeRoomsView: View {
     }
 
     var body: some View {
+        if !state.isLoggedIn {
+            LoginGuideView { showLogin = true }
+        } else {
+            freeRoomsBody
+        }
+    }
+
+    private var freeRoomsBody: some View {
         VStack(spacing: 12) {
             HStack {
                 Text("教学楼").font(.headline)
@@ -376,10 +482,21 @@ struct FreeRoomsView: View {
             }
             .padding(.horizontal)
             if filteredRooms.isEmpty {
-                Spacer()
-                Text(state.freeRooms.isEmpty ? "暂无空闲教室数据" : "该教学楼暂无空闲教室")
-                    .foregroundStyle(.secondary)
-                Spacer()
+                // 空态也包进可滚动容器并支持下拉刷新（G12），与有数据时一致；
+                // scrollBounceBehavior 保证内容不满一屏时也能下拉。
+                ScrollView {
+                    VStack(spacing: 12) {
+                        Text(state.freeRooms.isEmpty ? "暂无空闲教室数据" : "该教学楼暂无空闲教室")
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                        Text("下拉刷新重试")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal).padding(.top, 80)
+                }
+                .scrollBounceBehavior(.always)
+                .refreshable { await state.refresh() }
             } else if horizontalSizeClass == .regular {
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 260), spacing: 12)],
@@ -394,7 +511,7 @@ struct FreeRoomsView: View {
                     HStack {
                         VStack(alignment: .leading) {
                             Text("\(room.building) \(room.room)").font(.headline)
-                            Text("空闲：\(room.freePeriods)").font(.subheadline).foregroundStyle(.secondary)
+                            Text("空闲：\(room.displayFreePeriods)").font(.subheadline).foregroundStyle(.secondary)
                         }
                         Spacer()
                         Text("\(room.capacity) 座").foregroundStyle(.secondary)
@@ -420,7 +537,7 @@ struct RoomCard: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text("\(room.building) \(room.room)").font(.headline)
                     .fixedSize(horizontal: false, vertical: true)
-                Text("空闲：\(room.freePeriods)").font(.subheadline).foregroundStyle(.secondary)
+                Text("空闲：\(room.displayFreePeriods)").font(.subheadline).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
@@ -435,6 +552,7 @@ struct RoomCard: View {
 
 struct GradesView: View {
     @EnvironmentObject var state: AppState
+    @Binding var showLogin: Bool
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     private var cardColumns: [GridItem] {
@@ -443,12 +561,22 @@ struct GradesView: View {
             : [GridItem(.flexible())]
     }
     var body: some View {
+        if !state.isLoggedIn {
+            LoginGuideView { showLogin = true }
+        } else {
+            gradesBody
+        }
+    }
+
+    private var gradesBody: some View {
         ScrollView {
             VStack(spacing: 16) {
                 HStack(spacing: 12) {
-                    // 无成绩时显示 --，避免 0.0 被误读成真实成绩。
+                    // 无数字分成绩（全是等级制/无成绩）时显示 --，避免 0.0 误读；
+                    // 等级制成绩不计入加权平均（GradeMath 已排除）。
                     StatCard(title: "加权平均分",
-                             value: state.grades.isEmpty ? "--" : String(format: "%.1f", state.gpa))
+                             value: state.grades.contains { $0.numericScore != nil }
+                                 ? String(format: "%.1f", state.gpa) : "--")
                     StatCard(title: "已修学分",
                              value: state.grades.isEmpty ? "--"
                                  : String(format: "%.1f", state.grades.reduce(0) { $0 + $1.credit }))
@@ -471,6 +599,11 @@ struct GradesView: View {
 
 struct GradeCard: View {
     let grade: Grade
+    private var isFailing: Bool {
+        if let score = grade.numericScore { return score < 60 }
+        return grade.gradeLevel?.contains("不及格") == true
+            || grade.gradeLevel?.contains("不通过") == true
+    }
     var body: some View {
         HStack {
             VStack(alignment: .leading) {
@@ -480,9 +613,11 @@ struct GradeCard: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-            Text(String(format: "%.0f", grade.score))
+            // 等级制显示等级名/--，不显示占位 0 分；不及格才标红。
+            Text(grade.displayScore)
                 .font(.title3.bold())
-                .foregroundStyle(grade.score >= 60 ? Color.primary : Color.red)
+                .foregroundStyle(isFailing ? Color.red : Color.primary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -509,6 +644,7 @@ struct StatCard: View {
 struct MoreView: View {
     @EnvironmentObject var state: AppState
     @Binding var showLogin: Bool
+    @Environment(\.scenePhase) private var scenePhase
     @State private var notificationStatus: UNAuthorizationStatus = .notDetermined
     @State private var endpointText: String = AcademicEndpoint.customBase ?? ""
     @State private var endpointMessage: String?
@@ -534,6 +670,12 @@ struct MoreView: View {
                     Button("退出登录", role: .destructive) { state.logout() }
                 } else {
                     Button("登录教务") { showLogin = true }
+                    if state.hasSavedCredentials {
+                        // 退出只清登录态、凭据保留（G4），如实告知可解锁登录。
+                        Text("已保留登录凭据，可在登录页用\(BiometricAuth.kindName)或设备密码解锁登录")
+                            .font(.footnote).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
             Section {
@@ -555,7 +697,7 @@ struct MoreView: View {
                     Button("申请通知权限") {
                         Task {
                             _ = await NotificationManager.requestAuthorization()
-                            notificationStatus = await NotificationManager.authorizationStatus()
+                            notificationStatus = await state.reconcileNotificationPermission()
                         }
                     }
                 }
@@ -577,19 +719,24 @@ struct MoreView: View {
                 Text("开启时会申请系统通知权限；若被拒绝，开关会保持关闭。灵动岛仅 iPhone 14 Pro 及以上机型显示，其余机型与 iPad 在锁屏显示。")
             }
             Section {
-                // 设备不支持/未录入生物识别时如实显示关闭并禁用，不假装可用。
-                Toggle("\(BiometricAuth.kindName) 登录", isOn: Binding(
-                    get: { BiometricAuth.isAvailable && state.biometricLogin },
+                // 解锁登录含设备密码回退（G14）：生物识别不可用但设备密码可用时
+                // 仍可解锁；两者皆无才如实显示关闭并禁用，不假装可用。
+                Toggle("解锁登录（\(BiometricAuth.kindName) / 设备密码）", isOn: Binding(
+                    get: { BiometricAuth.canUnlock && state.biometricLogin },
                     set: { state.biometricLogin = $0 }
                 ))
-                .disabled(!BiometricAuth.isAvailable)
+                .disabled(!BiometricAuth.canUnlock)
             } header: {
                 Text("安全")
             } footer: {
-                if !BiometricAuth.isAvailable {
+                if !BiometricAuth.canUnlock {
                     Text(BiometricAuth.status.message)
                 } else if !state.hasSavedCredentials {
-                    Text("尚未保存登录凭据，登录一次后才能用\(BiometricAuth.kindName)快速登录。")
+                    Text("尚未保存登录凭据，登录一次后才能用\(BiometricAuth.kindName)或设备密码解锁登录。退出登录不会清除凭据。")
+                } else if !BiometricAuth.isAvailable {
+                    Text("生物识别暂不可用时，可用设备密码解锁登录。退出登录不会清除凭据。")
+                } else {
+                    Text("\(BiometricAuth.kindName)验证失败时可改用设备密码解锁登录。退出登录不会清除凭据。")
                 }
             }
             Section {
@@ -615,7 +762,7 @@ struct MoreView: View {
             } header: {
                 Text("教务地址")
             } footer: {
-                Text("默认地址：\(AcademicEndpoint.defaultBase)。学校更换地址时可填新地址（建议 HTTPS 域名）；明文 HTTP 仅默认地址被系统放行，自定义 HTTP 地址可能被系统拦截。")
+                Text("留空时使用\(AcademicEndpoint.defaultDisplayName)，具体地址不在此展示。学校更换地址时可填新地址（建议 HTTPS 域名）；明文 HTTP 仅默认地址被系统放行，自定义 HTTP 地址可能被系统拦截。")
             }
             Section("关于") {
                 LabeledContent("版本", value: versionText)
@@ -624,7 +771,13 @@ struct MoreView: View {
             }
         }
         .refreshable { await state.refresh() }
-        .task { notificationStatus = await NotificationManager.authorizationStatus() }
+        .task { notificationStatus = await state.reconcileNotificationPermission() }
+        // 回前台复核权限（G9）：从系统设置回来，权限行与提醒开关立即对齐。
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                Task { notificationStatus = await state.reconcileNotificationPermission() }
+            }
+        }
     }
 }
 
@@ -662,13 +815,21 @@ struct LoginView: View {
                     captchaHint = "验证码自动识别失败，请手动输入，或点击图片刷新"
                 }
             } catch {
-                state.errorMessage = error.localizedDescription
+                // 验证码获取失败就地显示在登录页内（S3）；已有提示（如会话
+                // 失效）时追加而非覆盖，两条原因都看得见。
+                let message = error.localizedDescription
+                if let existing = state.loginErrorMessage, !existing.contains(message) {
+                    state.loginErrorMessage = existing + "\n" + message
+                } else if state.loginErrorMessage == nil {
+                    state.loginErrorMessage = message
+                }
                 return
             }
         }
     }
 
     private var biometricIcon: String {
+        guard BiometricAuth.isAvailable else { return "lock.shield" }
         switch BiometricAuth.kindName {
         case "Face ID": return "faceid"
         case "Touch ID": return "touchid"
@@ -679,6 +840,15 @@ struct LoginView: View {
     var body: some View {
         NavigationStack {
             Form {
+                // 登录/验证码/解锁错误就地显示（S3），不靠被 sheet 挡住的父视图 alert。
+                if let loginError = state.loginErrorMessage {
+                    Section {
+                        Label(loginError, systemImage: "exclamationmark.triangle")
+                            .font(.subheadline).foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityLabel("登录提示：\(loginError)")
+                    }
+                }
                 Section("教务账号") {
                     TextField("学号", text: $username)
                         .textContentType(.username)
@@ -713,26 +883,47 @@ struct LoginView: View {
                     Button(state.isLoading ? "登录中…" : "登录") {
                         Task {
                             await state.login(username: trimmedUsername, password: password, captcha: captcha)
-                            if state.isLoggedIn { dismiss() }
+                            if state.isLoggedIn {
+                                dismiss()
+                            } else {
+                                // 失败原因已内联显示（S3）；验证码多半已被消费，
+                                // 自动换一张新的，改完即可重试。
+                                captcha = ""
+                                await loadCaptcha()
+                            }
                         }
                     }
                     .disabled(state.isLoading || trimmedUsername.isEmpty || password.isEmpty || captcha.count != 4)
-                    if BiometricAuth.isAvailable && state.hasSavedCredentials
+                    if BiometricAuth.canUnlock && state.hasSavedCredentials
                         && state.biometricLogin {
                         Button {
-                            Task { if await state.biometricUnlock() { dismiss() } }
+                            Task {
+                                if await state.biometricUnlock() {
+                                    dismiss()
+                                } else {
+                                    // 失败/取消原因已内联显示（G14/S3）；
+                                    // 手输验证码可能已被解锁流程消费，换一张新的。
+                                    captcha = ""
+                                    await loadCaptcha()
+                                }
+                            }
                         } label: {
-                            Label("用 \(BiometricAuth.kindName) 登录", systemImage: biometricIcon)
+                            // 含设备密码回退，文案如实写明（G14）。
+                            Label("用\(BiometricAuth.kindName)或设备密码解锁登录",
+                                  systemImage: biometricIcon)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         .disabled(state.isLoading)
                     }
                 } footer: {
                     VStack(alignment: .leading, spacing: 4) {
                         if let captchaHint { Text(captchaHint).foregroundStyle(.orange) }
-                        if !BiometricAuth.isAvailable {
+                        if !BiometricAuth.canUnlock {
                             Text(BiometricAuth.status.message)
+                        } else if state.hasSavedCredentials && state.biometricLogin {
+                            Text("解锁登录先验证\(BiometricAuth.kindName)，失败时可改用设备密码；验证通过后用已保存凭据登录教务。")
                         }
-                        Text("账号密码只保存在本机 Keychain，不上传。")
+                        Text("账号密码只保存在本机 Keychain，不上传；退出登录不会清除凭据。")
                     }
                 }
             }
@@ -742,6 +933,7 @@ struct LoginView: View {
                 await loadCaptcha()
             }
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
+            .onDisappear { state.loginErrorMessage = nil }
         }
     }
 }

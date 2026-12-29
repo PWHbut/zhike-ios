@@ -8,8 +8,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.2.0"
-    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "0.3.0"
+    CURRENT_PROJECT_VERSION: "2"
     TARGETED_DEVICE_FAMILY: "1,2"
 targets:
   Zhike:
@@ -40,8 +40,6 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         NSFaceIDUsageDescription: 使用 Face ID 快速登录知课
-        NSCameraUsageDescription: 扫描二维码签到或绑定设备
-        NSLocationWhenInUseUsageDescription: 获取当前位置的天气
         NSSupportsLiveActivities: true
         NSAppTransportSecurity:
           NSExceptionDomains:

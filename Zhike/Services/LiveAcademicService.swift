@@ -8,9 +8,11 @@ import CryptoKit
 /// 考试为服务端渲染 HTML 表格；空闲教室校区/楼栋/today 会话机制。
 /// actor 串行化全部请求：同一会话并行会互相污染（安卓版同口径）。
 actor LiveAcademicService: AcademicService {
-    /// 当前使用的教务地址：候选见 AcademicEndpoint（用户配置优先、默认地址兜底），
-    /// 连接失败自动切换到下一个候选，不写死单一 IP。
-    private var activeBase = AcademicEndpoint.candidates.first ?? AcademicEndpoint.defaultBase
+    /// 上次成功连上的教务地址与上次候选集合：每次请求都重新取候选
+    /// （用户改备用地址立即生效），候选未变时优先用上次成功地址；
+    /// 连接层失败自动切换下一个候选，GET/POST 同口径（见 request）。
+    private var activeBase: String?
+    private var lastCandidates: [String] = []
     private static let knownURLs = [
         "kb": "/student/courseSelect/thisSemesterCurriculum/index",
         "cj": "/student/integratedQuery/scoreQuery/allPassingScores/index",
@@ -36,12 +38,54 @@ actor LiveAcademicService: AcademicService {
 
     // MARK: - 基础请求
 
+    /// 发请求：每次重新取候选地址（改地址立即生效），按
+    /// AcademicEndpoint.orderedCandidates 的顺序逐个尝试。
+    /// 切换口径：仅连接层失败（连不上/域名解析失败/无网络/TLS/ATS 拦截，
+    /// 即请求根本没送达服务器、未收到任何响应）才换下一个候选，GET 与
+    /// 登录等 POST 同口径，不会重复提交；超时/连接中断这类「可能已送达」
+    /// 的失败 POST 不切换、直接报错，GET 可切换重试。已收到 HTTP 响应
+    /// （含错误状态码）视为该地址可达并记住，后续请求优先用它。
+    /// 报错不写具体地址（默认地址不明文展示）。
     private func request(_ path: String, method: String = "GET",
                          query: [String: String] = [:],
                          form: [String: String]? = nil,
-                         referer: String? = nil,
-                         allowFailover: Bool = true) async throws -> (Data, HTTPURLResponse) {
-        var comps = URLComponents(string: activeBase + path)
+                         referer: String? = nil) async throws -> (Data, HTTPURLResponse) {
+        let candidates = AcademicEndpoint.candidates
+        let ordered = AcademicEndpoint.orderedCandidates(
+            current: candidates, previous: lastCandidates, lastSuccessful: activeBase)
+        if candidates != lastCandidates, !lastCandidates.isEmpty {
+            // 地址刚被改动：旧地址抓的模块首页 HTML 不再可信，清掉重抓。
+            indexCache.removeAll()
+        }
+        lastCandidates = candidates
+        for base in ordered {
+            do {
+                let result = try await perform(base: base, path: path, method: method,
+                                               query: query, form: form, referer: referer)
+                activeBase = base
+                return result
+            } catch let error as AcademicError {
+                throw error
+            } catch {
+                if Self.isConnectionFailure(error, method: method) {
+                    continue   // 换下一个候选地址再试
+                }
+                if (error as? URLError)?.code == .timedOut {
+                    throw AcademicError.network(
+                        "连接教务系统超时，请检查网络后重试；若学校已更换地址，可在「更多 → 教务地址」填写新地址。")
+                }
+                throw AcademicError.network("教务系统暂时无法连接，请稍后重试")
+            }
+        }
+        throw AcademicError.network(
+            "无法连接教务系统。可能原因：夜间维护、仅限校园网/VPN 访问、或学校已更换地址。可在「更多 → 教务地址」填写新地址后重试。")
+    }
+
+    /// 对单个地址发一次请求；连接层错误原样抛出由 request 决定是否切换。
+    private func perform(base: String, path: String, method: String,
+                         query: [String: String], form: [String: String]?,
+                         referer: String?) async throws -> (Data, HTTPURLResponse) {
+        var comps = URLComponents(string: base + path)
         if !query.isEmpty {
             comps?.queryItems = query.sorted { $0.key < $1.key }
                 .map { URLQueryItem(name: $0.key, value: $0.value) }
@@ -49,38 +93,34 @@ actor LiveAcademicService: AcademicService {
         guard let url = comps?.url else { throw AcademicError.network("地址无效") }
         var req = URLRequest(url: url)
         req.httpMethod = method
-        req.setValue(activeBase + "/login", forHTTPHeaderField: "Referer")
-        if let referer { req.setValue(activeBase + referer, forHTTPHeaderField: "Referer") }
+        req.setValue(base + "/login", forHTTPHeaderField: "Referer")
+        if let referer { req.setValue(base + referer, forHTTPHeaderField: "Referer") }
         if let form {
             req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
             req.httpBody = form.sorted { $0.key < $1.key }.map {
                 "\($0.key)=\(Self.formEncode($0.value))"
             }.joined(separator: "&").data(using: .utf8)
         }
-        do {
-            let (data, response) = try await session.data(for: req)
-            guard let http = response as? HTTPURLResponse else {
-                throw AcademicError.network("教务系统暂时无法连接，请稍后重试")
-            }
-            return (data, http)
-        } catch let error as AcademicError {
-            throw error
-        } catch {
-            // 当前地址连不上时，依次尝试其他候选地址（仅 GET，避免 POST 重复提交）；
-            // 成功则记住该地址，后续请求直接用它。
-            if method == "GET", allowFailover {
-                for candidate in AcademicEndpoint.candidates where candidate != activeBase {
-                    let previous = activeBase
-                    activeBase = candidate
-                    if let result = try? await request(path, method: method, query: query,
-                                                       form: form, referer: referer, allowFailover: false) {
-                        return result
-                    }
-                    activeBase = previous
-                }
-            }
-            throw AcademicError.network(
-                "无法连接教务系统（当前地址 \(activeBase)）。可能原因：夜间维护、仅限校园网/VPN 访问、或学校已更换地址。可在「更多 → 教务地址」填写新地址后重试。")
+        let (data, response) = try await session.data(for: req)
+        guard let http = response as? HTTPURLResponse else {
+            throw AcademicError.network("教务系统暂时无法连接，请稍后重试")
+        }
+        return (data, http)
+    }
+
+    /// 是否为可安全换地址重试的连接层失败（请求未送达、未收到响应）。
+    /// 超时/连接中断无法确认服务器是否已处理：POST 不切换防重复提交，GET 可切换。
+    static func isConnectionFailure(_ error: Error, method: String) -> Bool {
+        guard let urlError = error as? URLError else { return false }
+        switch urlError.code {
+        case .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed,
+             .notConnectedToInternet, .secureConnectionFailed,
+             .appTransportSecurityRequiresSecureConnection:
+            return true
+        case .timedOut, .networkConnectionLost:
+            return method == "GET"
+        default:
+            return false
         }
     }
 
@@ -242,8 +282,14 @@ actor LiveAcademicService: AcademicService {
                     throw AcademicError.loginFailed("教务会话已失效，请重新登录")
                 }
                 guard http.statusCode == 200,
-                      let json = try? JSONSerialization.jsonObject(with: data),
-                      Self.isUseful(kind: kind, json: json) else { continue }
+                      let json = try? JSONSerialization.jsonObject(with: data) else { continue }
+                guard Self.isUseful(kind: kind, json: json) else {
+                    // 接口回了空数据：记下可疑空结果，全部候选都空时如实报错
+                    // 并保留本地缓存，不把空当成功清掉原有数据。
+                    lastError = AcademicError.network(
+                        "教务接口本次返回为空或数据不完整，已保留本地缓存，请稍后重试")
+                    continue
+                }
                 return json
             } catch let error as AcademicError {
                 if case .loginFailed = error { throw error }
@@ -292,7 +338,30 @@ actor LiveAcademicService: AcademicService {
             kind: "cj",
             candidates: ["\(dir)/callback", Self.knownURLs["cj"]!],
             xnm: term.xnm, xqm: term.xqm)
-        return Self.parseGrades(json)
+        let grades = Self.parseGrades(json)
+        // 原有成绩非空、本次解析为空：视为接口异常，抛错让上层保留缓存并提示，
+        // 不把空结果当成功清掉成绩；首次登录本无缓存时空结果照常返回。
+        if grades.isEmpty, Self.cachedCounts(for: userID).grades > 0 {
+            throw AcademicError.network("成绩接口本次返回为空，已保留本地缓存，请稍后重试")
+        }
+        return grades
+    }
+
+    /// 本地缓存里该学号原有的成绩/考试条数（只读 AppState 的缓存快照，
+    /// 键与结构须与 AppState.Cache 对齐；缓存归属学号不符/旧版无归属时
+    /// 不计，避免换账号后拿别人的缓存条数误判空结果）。
+    private struct CachedSnapshot: Decodable {
+        var grades: [Grade]
+        var exams: [Exam]
+        var username: String?
+    }
+
+    static func cachedCounts(for username: String) -> (grades: Int, exams: Int) {
+        guard !username.isEmpty,
+              let data = UserDefaults.standard.data(forKey: "zk.cache.v1"),
+              let snapshot = try? JSONDecoder().decode(CachedSnapshot.self, from: data),
+              snapshot.username == username else { return (0, 0) }
+        return (snapshot.grades.count, snapshot.exams.count)
     }
 
     static func parseCourses(_ json: Any) -> [Course] {
@@ -352,13 +421,21 @@ actor LiveAcademicService: AcademicService {
                              "12": "第2学期", "16": "第3学期"][termCode] ?? ""
             let term = [year.isEmpty ? "" : "\(year)-\(Int(year).map { $0 + 1 } ?? 0)", termLabel]
                 .filter { !$0.isEmpty }.joined(separator: " ")
-            // 等级制成绩（优秀/良好等）无数字分时按 gradeName 映射估算并保留原名在课名后不合适，
-            // 这里数字优先，无数字时 score=0 由界面显示 --，不编造分数。
+            // 等级制成绩（优秀/良好等）无数字分：保留等级名（gradeName 优先，
+            // 其次 cj 本身的非数字文本），score 只作占位并标注无数字分，
+            // 界面显示等级名/--、加权平均排除，不编造分数也不显示 0 分。
+            let numericScore = double(c["cj"])
+            var level = string(c["gradeName"]).trimmingCharacters(in: .whitespaces)
+            if level.isEmpty, numericScore == nil {
+                level = string(c["cj"]).trimmingCharacters(in: .whitespaces)
+            }
             out.append(Grade(id: "\(name)|\(year)|\(termCode)|\(out.count)",
                              courseName: name,
-                             score: double(c["cj"]) ?? 0,
+                             score: numericScore ?? 0,
                              credit: double(c["credit"]) ?? 0,
-                             term: term))
+                             term: term,
+                             gradeLevel: numericScore == nil && !level.isEmpty ? level : nil,
+                             hasNumericScore: numericScore != nil))
         }
         if let dict = json as? [String: Any], let groups = dict["lnList"] as? [Any] {
             for group in groups {
@@ -402,7 +479,13 @@ actor LiveAcademicService: AcademicService {
         if http.statusCode >= 400 || Self.isLoginPage(html) {
             throw AcademicError.loginFailed("教务会话已失效，请重新登录后查看考试安排")
         }
-        return Self.parseExams(html)
+        let exams = Self.parseExams(html)
+        // 原有考试非空、本次为空：抛错保留缓存并提示，不清掉已有安排；
+        // 本无缓存时空结果是正常空态（如暂无考试），照常返回。
+        if exams.isEmpty, Self.cachedCounts(for: userID).exams > 0 {
+            throw AcademicError.network("考试接口本次返回为空，已保留本地缓存，请稍后重试")
+        }
+        return exams
     }
 
     static func parseExams(_ html: String) -> [Exam] {
@@ -464,12 +547,24 @@ actor LiveAcademicService: AcademicService {
         }
         var rooms: [FreeRoom] = []
         var errors: [String] = []
+        var buildingCount = 0          // 拿到的楼栋总数
+        var succeededQueries = 0       // 成功查到空闲数据的楼栋数
         for campus in campuses {
             let campusNumber = Self.string(campus["campusNumber"])
             guard !campusNumber.isEmpty else { continue }
-            let buildings = (try? await ajaxList(
-                path: "\(base)/queryCodeTeaBuildingList", method: "GET",
-                query: ["xqh": campusNumber])) ?? []
+            let buildings: [[String: Any]]
+            do {
+                buildings = try await ajaxList(
+                    path: "\(base)/queryCodeTeaBuildingList", method: "GET",
+                    query: ["xqh": campusNumber])
+            } catch let error as AcademicError {
+                if case .loginFailed = error { throw error }
+                // 楼栋列表失败不再吞掉：记下原因，其余校区继续，
+                // 全部失败时在下面抛错保留缓存，不显示成「暂无数据」。
+                errors.append(error.localizedDescription)
+                continue
+            }
+            buildingCount += buildings.count
             for building in buildings {
                 let buildingNumber: String
                 if let id = building["id"] as? [String: Any] {
@@ -491,7 +586,11 @@ actor LiveAcademicService: AcademicService {
                     if Self.isLoginPage(body) || body.trimmingCharacters(in: .whitespaces).hasPrefix("<") {
                         throw AcademicError.loginFailed("教务会话已失效，请重新登录")
                     }
-                    guard let json = try? JSONSerialization.jsonObject(with: data) else { continue }
+                    guard let json = try? JSONSerialization.jsonObject(with: data) else {
+                        errors.append("空闲教室接口返回异常，请稍后重试")
+                        continue
+                    }
+                    succeededQueries += 1
                     rooms.append(contentsOf: Self.parseFreeRooms(json, fallbackBuilding: buildingName))
                 } catch let error as AcademicError {
                     if case .loginFailed = error { throw error }
@@ -499,9 +598,17 @@ actor LiveAcademicService: AcademicService {
                 }
             }
         }
-        if rooms.isEmpty, let first = errors.first {
-            throw AcademicError.network(first)
+        // 全失败抛错保留缓存：楼栋列表全失败/一栋都没拿到，或每栋查询都失败，
+        // 都不能把空数组当成功清掉缓存、显示成暂无数据。
+        if buildingCount == 0 {
+            throw AcademicError.network(
+                errors.first ?? "未获取到教学楼列表，空闲教室数据暂不可用，请稍后重试")
         }
+        if succeededQueries == 0 {
+            throw AcademicError.network(
+                errors.first ?? "空闲教室数据暂不可用，请稍后重试")
+        }
+        // 至少一栋查成功且结果为空，才是真的暂无空闲教室。
         return rooms
     }
 
@@ -542,10 +649,12 @@ actor LiveAcademicService: AcademicService {
                 let room = string(item["classroom"]).isEmpty
                     ? string(item["classroomName"]) : string(item["classroom"])
                 guard !room.trimmingCharacters(in: .whitespaces).isEmpty else { continue }
+                // 接口按节次口径查询（today/{节次}），文案如实写明非全天空闲，
+                // 不写「今日空闲」误导为全天都空。
                 out.append(FreeRoom(id: "\(building)|\(room)|\(out.count)",
                                     building: building, room: room,
                                     capacity: int(item["classNumberOfSeats"]),
-                                    freePeriods: "今日空闲"))
+                                    freePeriods: "今日节次口径空闲，非全天"))
             }
         }
         return out

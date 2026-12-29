@@ -15,9 +15,33 @@ struct Course: Identifiable, Codable, Hashable {
 struct Grade: Identifiable, Codable, Hashable {
     var id: String
     var courseName: String
+    /// 数字分；等级制成绩（优秀/良好等）无数字分时为占位 0，
+    /// 是否有数字分以 hasNumericScore / numericScore 为准，不要直接显示本字段。
     var score: Double
     var credit: Double
     var term: String
+    /// 等级名（优秀/良好/通过等）；数字分课程为 nil。
+    /// 可选字段：旧版缓存无此键时解码为 nil，不整包失效。
+    var gradeLevel: String? = nil
+    /// 是否有数字分；nil 表示旧版缓存未标注（见 numericScore 的兼容口径）。
+    var hasNumericScore: Bool? = nil
+
+    /// 可用于显示与平均计算的数字分；等级制/无数字分返回 nil。
+    /// 旧缓存兼容：未标注时 score > 0 视为数字分，score == 0 视为无数字分
+    /// （旧版等级制成绩正是存 0；真实 0 分刷新后会以 hasNumericScore=true 存回）。
+    var numericScore: Double? {
+        if hasNumericScore == false { return nil }
+        if hasNumericScore == nil, score == 0 { return nil }
+        return score
+    }
+
+    /// 界面显示文案：数字分显示整数分，等级制显示等级名，无等级名显示 --，
+    /// 永不把占位 0 显示成真实 0 分。
+    var displayScore: String {
+        if let numericScore { return String(format: "%.0f", numericScore) }
+        if let gradeLevel, !gradeLevel.isEmpty { return gradeLevel }
+        return "--"
+    }
 }
 
 struct Exam: Identifiable, Codable, Hashable {
@@ -34,6 +58,12 @@ struct FreeRoom: Identifiable, Codable, Hashable {
     var room: String
     var capacity: Int
     var freePeriods: String
+
+    /// 界面显示文案：旧缓存写死的「今日空闲」易误读为全天，统一改准确口径
+    /// （接口按节次查询、非全天空闲），刷新失败保留旧缓存时也不误导。
+    var displayFreePeriods: String {
+        freePeriods == "今日空闲" ? "今日节次口径空闲，非全天" : freePeriods
+    }
 }
 
 enum AcademicError: LocalizedError {
@@ -105,28 +135,47 @@ enum CourseSchedule {
         return min(max(delta / 7 + 1, 1), 24)
     }
 
-    /// 周次串解析："1-16周"、"5,7,10-18周"、单双周标记忽略 -> 周集合。
+    /// 周次串解析："1-16周"、"5,7,10-18周" -> 周集合；
+    /// 单/双周标记按段生效（如 "1-16周单" 只留单周、"1-8周单,10-16周双" 分段过滤），
+    /// 同段同时有单双标记视为每周都上、不做奇偶过滤。
     static func parseWeeks(_ weeks: String) -> Set<Int> {
         var out = Set<Int>()
-        let cleaned = weeks.replacingOccurrences(of: "周", with: "")
-            .replacingOccurrences(of: "单", with: "").replacingOccurrences(of: "双", with: "")
-        for part in cleaned.replacingOccurrences(of: "，", with: ",").split(separator: ",") {
-            let p = part.trimmingCharacters(in: .whitespaces)
-            if p.contains("-") {
-                let ab = p.split(separator: "-").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
-                if ab.count == 2, ab[0] <= ab[1], ab[1] - ab[0] < 40 { out.formUnion(ab[0]...ab[1]) }
-            } else if let n = Int(p) { out.insert(n) }
+        for part in weeks.replacingOccurrences(of: "，", with: ",").split(separator: ",") {
+            let raw = String(part)
+            let oddOnly = raw.contains("单") && !raw.contains("双")
+            let evenOnly = raw.contains("双") && !raw.contains("单")
+            let cleaned = raw.replacingOccurrences(of: "周", with: "")
+                .replacingOccurrences(of: "单", with: "").replacingOccurrences(of: "双", with: "")
+                .trimmingCharacters(in: .whitespaces)
+            var segment = Set<Int>()
+            if cleaned.contains("-") {
+                let ab = cleaned.split(separator: "-")
+                    .compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+                if ab.count == 2, ab[0] <= ab[1], ab[1] - ab[0] < 40 {
+                    segment.formUnion(ab[0]...ab[1])
+                }
+            } else if let n = Int(cleaned) {
+                segment.insert(n)
+            }
+            if oddOnly { segment = segment.filter { $0 % 2 == 1 } }
+            if evenOnly { segment = segment.filter { $0 % 2 == 0 } }
+            out.formUnion(segment)
         }
         return out
+    }
+
+    /// 课程在指定教学周是否上课（只看周次、不看星期，供课表弱化非本周课）；
+    /// 周次为空视为每周都上，教学周未知（week <= 0）时不判定为不上。
+    static func isInWeek(_ course: Course, week: Int) -> Bool {
+        guard week > 0 else { return true }
+        let weeks = parseWeeks(course.weeks)
+        return weeks.isEmpty || weeks.contains(week)
     }
 
     /// 课程在指定日期是否上课（星期对 + 周次含当前周；周次为空视为每周）。
     static func isActive(_ course: Course, on date: Date, calendar: Calendar = .current) -> Bool {
         guard course.weekday == appWeekday(for: date, calendar: calendar) else { return false }
-        let weeks = parseWeeks(course.weeks)
-        if weeks.isEmpty { return true }
-        let week = currentWeek(on: date, calendar: calendar)
-        return week == 0 || weeks.contains(week)
+        return isInWeek(course, week: currentWeek(on: date, calendar: calendar))
     }
 
     /// 某节次的开始时刻；节次不在时间表内返回 nil。
@@ -192,12 +241,19 @@ extension Course {
 }
 
 enum GradeMath {
-    /// 学分加权平均分；学分 <= 0 的成绩不参与；无有效学分时返回 0。
+    /// 学分加权平均分；只计有数字分且学分 > 0 的成绩——等级制成绩
+    /// （优秀/良好等）无数字分，不按 0 分拉低平均，其学分也不进分母；
+    /// 无可计成绩时返回 0（界面须以「有无数字分成绩」决定显示 -- 还是数值）。
     static func weightedAverage(_ grades: [Grade]) -> Double {
-        let valid = grades.filter { $0.credit > 0 }
-        let totalCredit = valid.reduce(0) { $0 + $1.credit }
+        var weightedSum = 0.0
+        var totalCredit = 0.0
+        for grade in grades where grade.credit > 0 {
+            guard let score = grade.numericScore else { continue }
+            weightedSum += score * grade.credit
+            totalCredit += grade.credit
+        }
         guard totalCredit > 0 else { return 0 }
-        return valid.reduce(0) { $0 + $1.score * $1.credit } / totalCredit
+        return weightedSum / totalCredit
     }
 
     static func totalCredit(_ grades: [Grade]) -> Double {

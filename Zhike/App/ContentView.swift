@@ -32,10 +32,14 @@ struct ContentView: View {
     @State private var notificationStatus: UNAuthorizationStatus = .notDetermined
     @State private var refreshTapCount = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     /// iPad 全屏/横屏为 regular 走侧边栏；分屏变窄或 iPhone 为 compact 走胶囊底栏，
     /// 随窗口尺寸自动切换，不做 iPhone 界面放大。
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
+
+    /// 「更新于」只在已登录时显示（S2：未登录不渲染缓存相关信息）。
+    private var visibleUpdatedAt: Date? { state.isLoggedIn ? state.updatedAt : nil }
 
     var body: some View {
         Group {
@@ -49,9 +53,25 @@ struct ContentView: View {
         .sensoryFeedback(.impact(weight: .light), trigger: refreshTapCount)
         .sheet(isPresented: $showLogin) { LoginView() }
         .sheet(isPresented: $showNotifications) { notificationSheet }
+        // 启动即复核通知权限（G9）：权限已被系统关闭则提醒开关回弹。
         .task { await refreshNotificationStatus() }
+        // 回前台复核（G9）：从系统设置改完通知权限回来，铃铛与开关立即对齐。
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                Task { await refreshNotificationStatus() }
+            }
+        }
+        // 会话失效（G5）：AppState 置位即弹登录页，弹出后复位避免重复触发。
+        .onChange(of: state.showLoginPrompt) { _, prompt in
+            if prompt {
+                showLogin = true
+                state.showLoginPrompt = false
+            }
+        }
+        // 登录 sheet 呈现时不叠父视图 alert（S3，iOS 上叠加呈现不可靠）；
+        // 登录类错误已改走登录页内联提示，此处只兜登录页外的错误。
         .alert("提示", isPresented: Binding(
-            get: { state.errorMessage != nil },
+            get: { state.errorMessage != nil && !showLogin },
             set: { if !$0 { state.errorMessage = nil } }
         )) { Button("好", role: .cancel) {} } message: { Text(state.errorMessage ?? "") }
     }
@@ -81,7 +101,7 @@ struct ContentView: View {
                             .tag(item)
                     }
                 } footer: {
-                    if let updated = state.updatedAt {
+                    if let updated = visibleUpdatedAt {
                         Text("更新于 \(updated.formatted(date: .omitted, time: .shortened))")
                     }
                 }
@@ -96,7 +116,7 @@ struct ContentView: View {
                 .environment(\.horizontalSizeClass, .regular)
                 .navigationTitle(tab.title)
                 .toolbar {
-                    if let updated = state.updatedAt {
+                    if let updated = visibleUpdatedAt {
                         ToolbarItem(placement: .navigationBarLeading) {
                             Text("更新于 \(updated.formatted(date: .omitted, time: .shortened))")
                                 .font(.caption).foregroundStyle(.secondary)
@@ -114,10 +134,10 @@ struct ContentView: View {
     private var page: some View {
         Group {
             switch tab {
-            case .overview: OverviewView()
-            case .schedule: ScheduleView()
-            case .freeRooms: FreeRoomsView()
-            case .grades: GradesView()
+            case .overview: OverviewView(showLogin: $showLogin)
+            case .schedule: ScheduleView(showLogin: $showLogin)
+            case .freeRooms: FreeRoomsView(showLogin: $showLogin)
+            case .grades: GradesView(showLogin: $showLogin)
             case .more: MoreView(showLogin: $showLogin)
             }
         }
@@ -128,7 +148,7 @@ struct ContentView: View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text(tab.title).font(.title2.bold())
-                if let updated = state.updatedAt {
+                if let updated = visibleUpdatedAt {
                     Text("更新于 \(updated.formatted(date: .omitted, time: .shortened))")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -143,6 +163,8 @@ struct ContentView: View {
 
     private var refreshButton: some View {
         Button {
+            // 未登录时刷新无意义，改为直达登录（S6 登录引导），不静默无反应。
+            guard state.isLoggedIn else { showLogin = true; return }
             guard !state.isLoading else { return }
             refreshTapCount += 1
             Task { await state.refresh() }
@@ -151,14 +173,15 @@ struct ContentView: View {
                 if state.isLoading {
                     ProgressView()
                 } else {
-                    Image(systemName: "arrow.clockwise")
+                    Image(systemName: state.isLoggedIn ? "arrow.clockwise" : "person.crop.circle")
                 }
             }
             .frame(width: 44, height: 44)
             .zhikeGlass(in: Circle())
         }
         .disabled(state.isLoading)
-        .accessibilityLabel(state.isLoading ? "正在刷新" : "刷新")
+        .accessibilityLabel(!state.isLoggedIn ? "登录教务"
+                            : (state.isLoading ? "正在刷新" : "刷新"))
     }
 
     private var notificationButton: some View {
@@ -199,7 +222,9 @@ struct ContentView: View {
     }
 
     private var upcomingExamCount: Int {
-        state.exams.filter { $0.date >= Date() }.count
+        // 未登录不渲染缓存考试数（S2）。
+        guard state.isLoggedIn else { return 0 }
+        return state.exams.filter { $0.date >= Date() }.count
     }
 
     /// 铃铛打开的是真实的通知状态：提醒开关、提前量、系统权限与近期考试数，
@@ -254,8 +279,8 @@ struct ContentView: View {
     }
 
     private func refreshNotificationStatus() async {
-        let settings = await UNUserNotificationCenter.current().notificationSettings()
-        notificationStatus = settings.authorizationStatus
+        // 复核权限并让提醒开关按真实权限回弹（G9），铃铛状态随之对齐。
+        notificationStatus = await state.reconcileNotificationPermission()
     }
 
     /// 悬浮胶囊底栏：五栏（概览/课表/空闲教室/成绩/更多），系统材质+语义字号随 Dynamic Type 缩放。

@@ -53,22 +53,24 @@ enum CaptchaOCR {
         }
     }
 
-    /// 只保留小写字母与数字，恰好 4 位才采信；常见混淆字符按验证码字符集纠正。
+    /// 归一为 4 位小写字母+数字才采信。
+    /// 混淆映射先行：先把 OCR 易混字符纠正（o->0、l/i/|->1、s->5、b->8，
+    /// 大写先转小写再映射），再过滤字符集判长度——顺序反了的话 o/l/i/s/b
+    /// 本身是小写字母会被当合法字符直接采信，纠正分支永远走不到。
     static func normalize(_ candidates: [String]) -> String? {
         for candidate in candidates {
-            let cleaned = candidate.lowercased().unicodeScalars.compactMap { scalar -> Character? in
-                let char = Character(scalar)
-                if char.isLowercase || char.isNumber { return char }
+            let mapped = candidate.lowercased().map { char -> Character in
                 switch char {
                 case "o": return "0"
                 case "l", "i", "|": return "1"
                 case "s": return "5"
                 case "b": return "8"
-                default: return nil
+                default: return char
                 }
             }
-            let raw = candidate.lowercased().filter { $0.isLowercase || $0.isNumber }
-            if raw.count == 4 { return raw }
+            let cleaned = mapped.filter {
+                ($0 >= "a" && $0 <= "z") || ($0 >= "0" && $0 <= "9")
+            }
             if cleaned.count == 4 { return String(cleaned) }
         }
         return nil

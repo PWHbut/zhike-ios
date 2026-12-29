@@ -59,8 +59,10 @@ struct Provider: TimelineProvider {
         guard let all = try? JSONDecoder().decode([Course].self, from: data) else {
             return ([], .unavailable)
         }
-        let mine = CourseSchedule.appWeekday(for: date) // 1=周一 ... 7=周日
-        let list = all.filter { $0.weekday == mine }.sorted { $0.startPeriod < $1.startPeriod }
+        // 与主 App 今日课程同一口径：星期 + 教学周次（单双周/未开课/已结课不显示），
+        // 且按 entry 日期算周次，明日 entry 显示的是明日所在周的课。
+        let list = all.filter { CourseSchedule.isActive($0, on: date) }
+            .sorted { $0.startPeriod < $1.startPeriod }
         return (list, .ok)
     }
 }
@@ -100,7 +102,8 @@ struct ZhikeWidgetView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Label(title, systemImage: "calendar").font(.headline)
-                .lineLimit(1).minimumScaleFactor(0.8)
+                .lineLimit(2).minimumScaleFactor(0.7)
+                .fixedSize(horizontal: false, vertical: true)
             if entry.shareState == .unavailable {
                 Label("共享数据不可用，请打开知课同步；若仍如此，可能是侧载签名未包含 App Group 权限",
                       systemImage: "exclamationmark.triangle")
@@ -113,11 +116,14 @@ struct ZhikeWidgetView: View {
             } else {
                 ForEach(entry.courses.prefix(visibleLimit)) { (course: Course) in
                     VStack(alignment: .leading, spacing: 1) {
+                        // 宁小勿切：课名/节次教室允许换行 + 缩小字号，不单行截断。
                         Text(course.name).font(.subheadline.bold())
-                            .lineLimit(1).minimumScaleFactor(0.8)
+                            .lineLimit(2).minimumScaleFactor(0.7)
+                            .fixedSize(horizontal: false, vertical: true)
                         Text("第\(course.startPeriod)-\(course.endPeriod)节 · \(course.room)")
                             .font(.caption).foregroundStyle(.secondary)
-                            .lineLimit(1).minimumScaleFactor(0.8)
+                            .lineLimit(2).minimumScaleFactor(0.7)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 if entry.courses.count > visibleLimit {

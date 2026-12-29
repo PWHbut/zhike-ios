@@ -1,6 +1,6 @@
 # 知课 iOS 版设计文档
 
-> 适用版本：0.2.0（build 1，`MARKETING_VERSION 0.2.0 / CURRENT_PROJECT_VERSION 1`）
+> 适用版本：0.3.0（build 2）
 > 依据：本仓库源码（`Zhike/`、`ZhikeWidget/`、`ZhikeTests/`）、`project.yml`、`README.md`、`.github/workflows/build-ios.yml`、`scripts/precheck.py`
 > 定位：规范级设计文档。改版前先读本文与安卓正式版设计文档；与安卓不一致处以本文为准，功能口径尽量与安卓正式版对齐。
 > 安全口径：本文不记录任何账号、密码、令牌、密钥、验证码、个人链接参数与教务服务器具体地址。
@@ -21,7 +21,7 @@
 |---|---|---|
 | 工程 / 仓库 | 独立工程、独立仓库 | 独立工程 `zhike-ios`、独立仓库 |
 | 技术栈 | Compose 原生壳 + 网页内核 + 应用内 Python | SwiftUI 原生重写 |
-| 版本线 | v6.23 / build 185（正式线） | 0.2.0 / build 1（侧载线） |
+| 版本线 | v6.23 / build 185（正式线） | 0.3.0 / build 2（侧载线） |
 | 分发 | APK + 应用内更新通道 | 未签名 IPA + SideStore / AltStore 重签名 |
 | 数据口径 | 教务协议与解析基准 | 与安卓 `urp.py` 协议 / 解析口径一致 |
 
@@ -297,6 +297,7 @@ ZhikeApp（SwiftUI App 入口）
 | 版本 | 内容 | 状态 |
 |---|---|---|
 | 0.1.0 | SwiftUI 外壳五栏、演示数据、首个未签名 IPA | 已交付（演示版） |
+| 0.3.0 | 设计规范审计严重6+一般14全修（见审计清单） | 待CI与真机验证 |
 | 0.2.0 | 教务真实数据、验证码 OCR、iPad、灵动岛、小组件、液态玻璃、App Group / 通知 / 地址 / Face ID / OCR 优化 | CI 编译 + 单测通过，待真机验证 |
 
 ## 28. 禁区与用户规则（改版前必读）

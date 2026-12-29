@@ -15,6 +15,11 @@ enum NotificationManager {
         await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
     }
 
+    /// 可实际送达提醒的权限状态（授权/静默授权/临时授权）。
+    static func isAuthorized(_ status: UNAuthorizationStatus) -> Bool {
+        status == .authorized || status == .provisional || status == .ephemeral
+    }
+
     /// 上课前本地通知（提前分钟数由设置决定，默认 15 分钟）。
     /// 触发时刻已过则不排。
     static func scheduleClassReminder(course: Course, start: Date, minutesBefore: Int = 15) {
