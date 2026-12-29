@@ -27,7 +27,7 @@
 ## 编译
 推送前先跑本地静态检查（括号/语法残留/actor 裸调用 static/重复声明/YAML/plist）：
 `python3 scripts/precheck.py`，通过再推送，避免 CI 失败邮件。
-CI 为单 job（macos-15）顺序跑测试→构建→打包 IPA，不用多 runner 矩阵抢跑
+CI 为单 job（macos-latest，当前 Xcode 26.6、非 Xcode 27；iOS 27 适配靠可用性守卫+新 SDK 时自动采用）顺序跑测试→构建→打包 IPA，不用多 runner 矩阵抢跑
 （被取消的 job 会发失败邮件）。
 本机需 Mac + Xcode，或用 GitHub Actions 云端编译：
 `brew install xcodegen && xcodegen generate` 后打开 Zhike.xcodeproj。

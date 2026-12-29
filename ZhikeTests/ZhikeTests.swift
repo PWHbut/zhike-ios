@@ -89,7 +89,20 @@ final class ZhikeTests: XCTestCase {
 
     // MARK: - Keychain（独立 service，绝不碰真实凭据）
 
-    func testKeychainRoundTripWithIsolatedService() {
+    /// CI 模拟器无签名 entitlement 时 Keychain 存不进（errSecMissingEntitlement），
+    /// 先用独立探针 service 实测存取；不可用则 XCTSkip，Keychain 真实存取须真机/签名构建验证。
+    /// 探针可用时不跳过，后续断言保持严格，真实回归仍会失败。
+    private func requireKeychainAvailable() throws {
+        let probe = "com.zhike.app.tests.probe.\(UUID().uuidString)"
+        defer { KeychainStore.clear(service: probe) }
+        guard KeychainStore.save(username: "probe", password: "probe", service: probe),
+              KeychainStore.load(service: probe)?.username == "probe" else {
+            throw XCTSkip("Keychain 在当前环境不可用（模拟器无签名 entitlement），须真机/签名构建验证")
+        }
+    }
+
+    func testKeychainRoundTripWithIsolatedService() throws {
+        try requireKeychainAvailable()
         let service = "com.zhike.app.tests.\(UUID().uuidString)"
         defer { KeychainStore.clear(service: service) }
         XCTAssertNil(KeychainStore.load(service: service))
@@ -100,7 +113,8 @@ final class ZhikeTests: XCTestCase {
         XCTAssertNil(KeychainStore.load(service: service))
     }
 
-    func testKeychainRejectsEmptyValues() {
+    func testKeychainRejectsEmptyValues() throws {
+        try requireKeychainAvailable()
         let service = "com.zhike.app.tests.\(UUID().uuidString)"
         defer { KeychainStore.clear(service: service) }
         XCTAssertFalse(KeychainStore.save(username: "", password: "x", service: service))
@@ -219,7 +233,8 @@ final class ZhikeTests: XCTestCase {
     }
 
     @MainActor
-    func testInitDoesNotAutoLoginButPrefillsUsername() {
+    func testInitDoesNotAutoLoginButPrefillsUsername() throws {
+        try requireKeychainAvailable()
         let suite = "com.zhike.app.tests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite) ?? .standard
         let keychainService = "com.zhike.app.tests.\(UUID().uuidString)"
@@ -260,7 +275,8 @@ final class ZhikeTests: XCTestCase {
     }
 
     @MainActor
-    func testLoginThenLogoutClearsEverything() async {
+    func testLoginThenLogoutClearsEverything() async throws {
+        try requireKeychainAvailable()
         let made = makeIsolatedState()
         defer {
             KeychainStore.clear(service: made.keychainService)
@@ -311,6 +327,7 @@ final class ZhikeTests: XCTestCase {
         }
         let stub = SlowFirstFetchService()
         let state = AppState(service: stub, defaults: defaults, keychainService: keychainService)
+        state.isLoggedIn = true  // refresh() 未登录直接返回，须先置登录态才测得到竞态守卫
 
         let first = Task { await state.refresh() }       // 慢：返回旧数据
         try? await Task.sleep(nanoseconds: 100_000_000) // 确保第一轮已进入 fetch
