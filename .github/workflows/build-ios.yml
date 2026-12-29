@@ -3,6 +3,10 @@ name: build-ios
 # 侧载路线：无签名构建真机版，打包未签名 IPA，
 # 用户用 AltStore / SideStore 以自己的免费 Apple ID 重签名安装（7 天续签）。
 # 不上架 App Store、不走 TestFlight，无需付费开发者账号。
+#
+# 单 job 顺序执行（测试 -> 构建 -> 打包 -> 发布），不用多 runner 矩阵抢跑：
+# 被取消的矩阵 job 会让整个 run 记为失败并给仓库所有者发失败邮件，
+# 即使已有 job 成功产出 IPA。单 job + 不取消在途 run，杜绝此类误报邮件。
 on:
   workflow_dispatch:
   push:
@@ -11,17 +15,20 @@ on:
 permissions:
   contents: write
 
-jobs:
+# 新推送排队等旧 run 完成，不取消在途 run（取消同样会触发失败通知）。
+concurrency:
+  group: build-ios-${{ github.ref }}
+  cancel-in-progress: false
 
-  # 单元测试：单 runner，动态挑一台可用的 iPhone 模拟器跑 xcodebuild test。
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, macos-26]
-    runs-on: ${{ matrix.os }}
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+
+      - name: Precheck (static checks before spending macOS minutes)
+        run: python3 scripts/precheck.py
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -41,21 +48,6 @@ jobs:
             -destination "platform=iOS Simulator,id=$SIM_ID" \
             -derivedDataPath "$RUNNER_TEMP/DerivedDataTests" \
             CODE_SIGNING_ALLOWED=NO
-
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, macos-26, macos-latest, macos-15-intel]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install XcodeGen
-        run: brew install xcodegen
-
-      - name: Generate project
-        run: xcodegen generate
 
       - name: Build (unsigned, device)
         run: |

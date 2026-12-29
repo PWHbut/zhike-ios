@@ -444,7 +444,7 @@ actor LiveAcademicService: AcademicService {
         var rooms: [FreeRoom] = []
         var errors: [String] = []
         for campus in campuses {
-            let campusNumber = string(campus["campusNumber"])
+            let campusNumber = Self.string(campus["campusNumber"])
             guard !campusNumber.isEmpty else { continue }
             let buildings = (try? await ajaxList(
                 path: "\(base)/queryCodeTeaBuildingList", method: "GET",
@@ -452,12 +452,12 @@ actor LiveAcademicService: AcademicService {
             for building in buildings {
                 let buildingNumber: String
                 if let id = building["id"] as? [String: Any] {
-                    buildingNumber = string(id["teachingBuildingNumber"])
+                    buildingNumber = Self.string(id["teachingBuildingNumber"])
                 } else {
-                    buildingNumber = string(building["id"])
+                    buildingNumber = Self.string(building["id"])
                 }
                 guard !buildingNumber.isEmpty else { continue }
-                let buildingName = string(building["teachingBuildingName"])
+                let buildingName = Self.string(building["teachingBuildingName"])
                 do {
                     // 状态基于会话：先 POST position 写进会话，再 GET today/{节次}。
                     _ = try await request("\(base)/today", method: "POST",
