@@ -8,7 +8,9 @@ import CryptoKit
 /// 考试为服务端渲染 HTML 表格；空闲教室校区/楼栋/today 会话机制。
 /// actor 串行化全部请求：同一会话并行会互相污染（安卓版同口径）。
 actor LiveAcademicService: AcademicService {
-    static let base = "http://202.114.190.75"
+    /// 当前使用的教务地址：候选见 AcademicEndpoint（用户配置优先、默认地址兜底），
+    /// 连接失败自动切换到下一个候选，不写死单一 IP。
+    private var activeBase = AcademicEndpoint.candidates.first ?? AcademicEndpoint.defaultBase
     private static let knownURLs = [
         "kb": "/student/courseSelect/thisSemesterCurriculum/index",
         "cj": "/student/integratedQuery/scoreQuery/allPassingScores/index",
@@ -26,7 +28,7 @@ actor LiveAcademicService: AcademicService {
         config.timeoutIntervalForRequest = 15
         config.httpAdditionalHeaders = [
             "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
-            "Referer": "\(Self.base)/login",
+            "Accept": "text/html,application/json,*/*",
             "Accept-Encoding": "identity"   // 教务 gzip 流有损坏，要求明文（安卓同口径）
         ]
         session = URLSession(configuration: config)
@@ -37,8 +39,9 @@ actor LiveAcademicService: AcademicService {
     private func request(_ path: String, method: String = "GET",
                          query: [String: String] = [:],
                          form: [String: String]? = nil,
-                         referer: String? = nil) async throws -> (Data, HTTPURLResponse) {
-        var comps = URLComponents(string: Self.base + path)
+                         referer: String? = nil,
+                         allowFailover: Bool = true) async throws -> (Data, HTTPURLResponse) {
+        var comps = URLComponents(string: activeBase + path)
         if !query.isEmpty {
             comps?.queryItems = query.sorted { $0.key < $1.key }
                 .map { URLQueryItem(name: $0.key, value: $0.value) }
@@ -46,7 +49,8 @@ actor LiveAcademicService: AcademicService {
         guard let url = comps?.url else { throw AcademicError.network("地址无效") }
         var req = URLRequest(url: url)
         req.httpMethod = method
-        if let referer { req.setValue(Self.base + referer, forHTTPHeaderField: "Referer") }
+        req.setValue(activeBase + "/login", forHTTPHeaderField: "Referer")
+        if let referer { req.setValue(activeBase + referer, forHTTPHeaderField: "Referer") }
         if let form {
             req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
             req.httpBody = form.sorted { $0.key < $1.key }.map {
@@ -62,7 +66,21 @@ actor LiveAcademicService: AcademicService {
         } catch let error as AcademicError {
             throw error
         } catch {
-            throw AcademicError.network("教务系统暂时无法连接（可能夜间维护、故障或仅限校园网访问），请稍后重试")
+            // 当前地址连不上时，依次尝试其他候选地址（仅 GET，避免 POST 重复提交）；
+            // 成功则记住该地址，后续请求直接用它。
+            if method == "GET", allowFailover {
+                for candidate in AcademicEndpoint.candidates where candidate != activeBase {
+                    let previous = activeBase
+                    activeBase = candidate
+                    if let result = try? await request(path, method: method, query: query,
+                                                       form: form, referer: referer, allowFailover: false) {
+                        return result
+                    }
+                    activeBase = previous
+                }
+            }
+            throw AcademicError.network(
+                "无法连接教务系统（当前地址 \(activeBase)）。可能原因：夜间维护、仅限校园网/VPN 访问、或学校已更换地址。可在「更多 → 教务地址」填写新地址后重试。")
         }
     }
 
@@ -136,9 +154,12 @@ actor LiveAcademicService: AcademicService {
         var lastError: Error = AcademicError.loginFailed("验证码识别失败，请手动输入验证码登录")
         for _ in 0..<4 {
             let image = try await fetchCaptcha()
-            guard let code = await CaptchaOCR.recognize(imageData: image), code.count == 4 else {
+            // 置信度不足不硬猜，自动换一张验证码重试。
+            guard let result = await CaptchaOCR.recognizeDetailed(imageData: image),
+                  result.isReliable, result.code.count == 4 else {
                 continue
             }
+            let code = result.code
             do {
                 try await login(username: username, password: password, captcha: code)
                 return

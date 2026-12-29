@@ -1,5 +1,19 @@
 import SwiftUI
 import UIKit
+import UserNotifications
+
+/// iPad 大屏内容限宽居中，防卡片被拉得过宽、留白失衡；compact 不受影响。
+private struct ContentWidthLimit: ViewModifier {
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    func body(content: Content) -> some View {
+        content
+            .frame(maxWidth: sizeClass == .regular ? 1100 : .infinity)
+            .frame(maxWidth: .infinity)
+    }
+}
+private extension View {
+    func contentWidthLimit() -> some View { modifier(ContentWidthLimit()) }
+}
 
 private let courseColors: [Color] = [.blue, .teal, .orange, .purple, .pink, .green, .indigo, .red]
 
@@ -85,6 +99,7 @@ struct OverviewView: View {
                 }
             }
             .padding()
+            .contentWidthLimit()
         }
         .refreshable { await state.refresh() }
     }
@@ -117,7 +132,27 @@ struct ScheduleView: View {
     /// 默认选中今天（1=周一 ... 7=周日），而不是写死周一。
     @State private var weekday: Int = CourseSchedule.appWeekday(for: Date())
     private let names = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+    @State private var notificationStatus: UNAuthorizationStatus = .notDetermined
     var body: some View {
+        VStack(spacing: 0) {
+            if state.classReminder && notificationStatus == .denied {
+                HStack(spacing: 8) {
+                    Label("通知权限未开启，上课提醒不会送达", systemImage: "bell.slash")
+                        .font(.subheadline)
+                    Spacer()
+                    Button("去开启") { NotificationManager.openSystemSettings() }
+                        .font(.subheadline.bold())
+                }
+                .padding(.horizontal).padding(.vertical, 10)
+                .background(Color.orange.opacity(0.15))
+            }
+            scheduleBody
+        }
+        .task { notificationStatus = await NotificationManager.authorizationStatus() }
+    }
+
+    @ViewBuilder
+    private var scheduleBody: some View {
         if horizontalSizeClass == .regular {
             // iPad：周一至周日整周网格一屏看全，不再逐日切换。
             WeekGridView(courses: state.courses, names: names)
@@ -172,7 +207,7 @@ struct WeekGridView: View {
         GeometryReader { geo in
             let available = geo.size.width - 32  // 左右各 16 padding
             let fitted = (available - railWidth - spacing * 7) / 7
-            let columnWidth = max(minColumnWidth, fitted)
+            let columnWidth = min(180, max(minColumnWidth, fitted))  // 大屏限宽，防列被拉伸
             let gridWidth = railWidth + spacing * 7 + columnWidth * 7
             let gridHeight = headerHeight + spacing
                 + CGFloat(maxPeriod) * rowHeight + CGFloat(maxPeriod - 1) * spacing
@@ -185,6 +220,7 @@ struct WeekGridView: View {
                 }
                 .frame(width: gridWidth, height: gridHeight, alignment: .topLeading)
                 .padding(16)
+                .frame(minWidth: geo.size.width)  // 窄于屏幕时居中，不贴左留大片空白
             }
         }
     }
@@ -427,6 +463,7 @@ struct GradesView: View {
                 }
             }
             .padding()
+            .contentWidthLimit()
         }
         .refreshable { await state.refresh() }
     }
@@ -472,6 +509,9 @@ struct StatCard: View {
 struct MoreView: View {
     @EnvironmentObject var state: AppState
     @Binding var showLogin: Bool
+    @State private var notificationStatus: UNAuthorizationStatus = .notDetermined
+    @State private var endpointText: String = AcademicEndpoint.customBase ?? ""
+    @State private var endpointMessage: String?
 
     private var versionText: String {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
@@ -503,7 +543,25 @@ struct MoreView: View {
                     get: { state.classReminder },
                     set: { on in Task { await state.setClassReminder(on) } }
                 ))
-                Toggle("灵动岛上课进度", isOn: $state.liveActivity)
+                Toggle("锁屏/灵动岛上课进度", isOn: $state.liveActivity)
+                LabeledContent("实时活动", value: LiveActivityManager.isEnabledBySystem ? "系统已开启" : "系统已关闭")
+                if !LiveActivityManager.isEnabledBySystem {
+                    Button("去系统设置开启实时活动") { NotificationManager.openSystemSettings() }
+                }
+                LabeledContent("通知权限", value: NotificationManager.statusText(notificationStatus))
+                if notificationStatus == .denied {
+                    Button("去系统设置开启通知") { NotificationManager.openSystemSettings() }
+                } else if notificationStatus == .notDetermined {
+                    Button("申请通知权限") {
+                        Task {
+                            _ = await NotificationManager.requestAuthorization()
+                            notificationStatus = await NotificationManager.authorizationStatus()
+                        }
+                    }
+                }
+                if let shareOK = state.widgetShareOK {
+                    LabeledContent("小组件数据共享", value: shareOK ? "正常" : "失败（签名可能未含 App Group）")
+                }
                 Stepper("提前 \(state.reminderMinutes) 分钟",
                         value: $state.reminderMinutes, in: 0...60, step: 5)
                     .onChange(of: state.reminderMinutes) { _, _ in
@@ -516,7 +574,7 @@ struct MoreView: View {
             } header: {
                 Text("提醒")
             } footer: {
-                Text("开启时会申请系统通知权限；若被拒绝，开关会保持关闭，可在系统设置中开启通知后再打开。")
+                Text("开启时会申请系统通知权限；若被拒绝，开关会保持关闭。灵动岛仅 iPhone 14 Pro 及以上机型显示，其余机型与 iPad 在锁屏显示。")
             }
             Section {
                 // 设备不支持/未录入生物识别时如实显示关闭并禁用，不假装可用。
@@ -529,10 +587,35 @@ struct MoreView: View {
                 Text("安全")
             } footer: {
                 if !BiometricAuth.isAvailable {
-                    Text("此设备未设置或不支持\(BiometricAuth.kindName)，该开关不可用。")
+                    Text(BiometricAuth.status.message)
                 } else if !state.hasSavedCredentials {
                     Text("尚未保存登录凭据，登录一次后才能用\(BiometricAuth.kindName)快速登录。")
                 }
+            }
+            Section {
+                TextField("备用地址（留空用默认）", text: $endpointText)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled(true)
+                    .keyboardType(.URL)
+                Button("保存教务地址") {
+                    if endpointText.trimmingCharacters(in: .whitespaces).isEmpty {
+                        AcademicEndpoint.setCustomBase(nil)
+                        endpointMessage = "已恢复默认地址"
+                    } else if AcademicEndpoint.normalized(endpointText) != nil {
+                        AcademicEndpoint.setCustomBase(endpointText)
+                        endpointText = AcademicEndpoint.customBase ?? endpointText
+                        endpointMessage = "已保存，连接失败时会自动尝试备用与默认地址"
+                    } else {
+                        endpointMessage = "地址无效，请填写 http:// 或 https:// 开头的完整地址"
+                    }
+                }
+                if let endpointMessage {
+                    Text(endpointMessage).font(.footnote).foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("教务地址")
+            } footer: {
+                Text("默认地址：\(AcademicEndpoint.defaultBase)。学校更换地址时可填新地址（建议 HTTPS 域名）；明文 HTTP 仅默认地址被系统放行，自定义 HTTP 地址可能被系统拦截。")
             }
             Section("关于") {
                 LabeledContent("版本", value: versionText)
@@ -541,6 +624,7 @@ struct MoreView: View {
             }
         }
         .refreshable { await state.refresh() }
+        .task { notificationStatus = await NotificationManager.authorizationStatus() }
     }
 }
 
@@ -552,23 +636,35 @@ struct LoginView: View {
     @State private var captcha = ""
     @State private var captchaImage: UIImage?
     @State private var captchaLoading = false
+    @State private var captchaHint: String?
 
     private var trimmedUsername: String {
         username.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// 取验证码并自动识别；识别失败/置信度不足时自动换图重试（最多 3 张），
+    /// 仍失败则明确提示手输，不把不可靠结果预填进去。
     private func loadCaptcha() async {
         captchaLoading = true
         defer { captchaLoading = false }
-        do {
-            let data = try await state.fetchCaptcha()
-            captchaImage = UIImage(data: data)
-            // 自动识别预填，识别错可手改；不确定就不填。
-            if let code = await CaptchaOCR.recognize(imageData: data) {
-                captcha = code
+        captchaHint = nil
+        for attempt in 0..<3 {
+            do {
+                let data = try await state.fetchCaptcha()
+                captchaImage = UIImage(data: data)
+                if let result = await CaptchaOCR.recognizeDetailed(imageData: data),
+                   result.isReliable {
+                    captcha = result.code
+                    return
+                }
+                if attempt == 2 {
+                    captcha = ""
+                    captchaHint = "验证码自动识别失败，请手动输入，或点击图片刷新"
+                }
+            } catch {
+                state.errorMessage = error.localizedDescription
+                return
             }
-        } catch {
-            state.errorMessage = error.localizedDescription
         }
     }
 
@@ -631,7 +727,13 @@ struct LoginView: View {
                         .disabled(state.isLoading)
                     }
                 } footer: {
-                    Text("账号密码只保存在本机 Keychain，不上传。")
+                    VStack(alignment: .leading, spacing: 4) {
+                        if let captchaHint { Text(captchaHint).foregroundStyle(.orange) }
+                        if !BiometricAuth.isAvailable {
+                            Text(BiometricAuth.status.message)
+                        }
+                        Text("账号密码只保存在本机 Keychain，不上传。")
+                    }
                 }
             }
             .navigationTitle("登录知课")

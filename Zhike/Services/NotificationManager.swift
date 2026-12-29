@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import UserNotifications
 
 enum NotificationManager {
@@ -41,6 +42,25 @@ enum NotificationManager {
             .filter { $0.hasPrefix(classReminderPrefix) }
         if !ids.isEmpty {
             center.removePendingNotificationRequests(withIdentifiers: ids)
+        }
+    }
+
+    static func statusText(_ status: UNAuthorizationStatus) -> String {
+        switch status {
+        case .authorized: return "已授权"
+        case .provisional: return "已授权（静默送达）"
+        case .ephemeral: return "已临时授权"
+        case .denied: return "未授权（系统设置中已关闭）"
+        case .notDetermined: return "尚未决定"
+        @unknown default: return "未知"
+        }
+    }
+
+    /// 一键跳转系统设置中知课的通知设置页。
+    @MainActor
+    static func openSystemSettings() {
+        if let url = URL(string: UIApplication.openSettingsURLString) {
+            UIApplication.shared.open(url)
         }
     }
 

@@ -16,6 +16,8 @@ final class AppState: ObservableObject {
     @Published var isLoading = false
     @Published var errorMessage: String?
     @Published var updatedAt: Date?
+    /// 小组件共享是否成功（写后回读校验）；失败时界面如实提示，不假装已同步。
+    @Published private(set) var widgetShareOK: Bool?
 
     // 设置项不用 @AppStorage（在 ObservableObject 里不触发 objectWillChange、不可靠），
     // 改 @Published + didSet 手动存 UserDefaults，key 与旧版一致、旧值可迁移读回。
@@ -268,14 +270,22 @@ final class AppState: ObservableObject {
     /// 把课程写进 App Group，供 WidgetKit 小组件读取。
     private func shareToWidget() {
         guard let shared = UserDefaults(suiteName: Keys.widgetSuite),
-              let data = try? JSONEncoder().encode(courses) else { return }
+              let data = try? JSONEncoder().encode(courses) else {
+            widgetShareOK = false
+            return
+        }
         shared.set(data, forKey: Keys.widgetCourses)
+        shared.set(Date().timeIntervalSince1970, forKey: "zk.sharedAt")
+        // 回读校验：App Group entitlement 缺失时写入会静默丢失，这里如实暴露。
+        widgetShareOK = shared.data(forKey: Keys.widgetCourses) == data
         WidgetCenter.shared.reloadAllTimelines()
     }
 
     private func clearWidgetShared() {
         guard let shared = UserDefaults(suiteName: Keys.widgetSuite) else { return }
         shared.removeObject(forKey: Keys.widgetCourses)
+        shared.removeObject(forKey: "zk.sharedAt")
+        widgetShareOK = nil
         WidgetCenter.shared.reloadAllTimelines()
     }
 

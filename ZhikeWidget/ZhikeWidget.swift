@@ -2,8 +2,11 @@ import WidgetKit
 import SwiftUI
 
 struct TodayEntry: TimelineEntry {
+    /// 共享数据状态：区分「真没课」与「共享失败/未同步」，失败时明确提示不空白。
+    enum ShareState { case ok, noData, unavailable }
     let date: Date
     let courses: [Course]
+    var shareState: ShareState = .ok
 }
 
 struct Provider: TimelineProvider {
@@ -16,7 +19,8 @@ struct Provider: TimelineProvider {
 
     func getSnapshot(in context: Context, completion: @escaping (TodayEntry) -> Void) {
         let now = Date()
-        completion(TodayEntry(date: now, courses: loadCourses(for: now)))
+        let loaded = loadCourses(for: now)
+        completion(TodayEntry(date: now, courses: loaded.courses, shareState: loaded.state))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<TodayEntry>) -> Void) {
@@ -26,25 +30,38 @@ struct Provider: TimelineProvider {
         // 今日一条 + 明日零点一条，跨零点自动切到明天的课，不再每小时空刷。
         guard let startOfTomorrow = calendar.date(byAdding: .day, value: 1, to: startOfToday),
               let startOfDayAfter = calendar.date(byAdding: .day, value: 2, to: startOfToday) else {
-            completion(Timeline(entries: [TodayEntry(date: now, courses: loadCourses(for: now))],
+            let loaded = loadCourses(for: now)
+            completion(Timeline(entries: [TodayEntry(date: now, courses: loaded.courses,
+                                                     shareState: loaded.state)],
                                 policy: .after(now.addingTimeInterval(3600))))
             return
         }
+        let today = loadCourses(for: now)
+        let tomorrow = loadCourses(for: startOfTomorrow)
         let entries = [
-            TodayEntry(date: now, courses: loadCourses(for: now)),
-            TodayEntry(date: startOfTomorrow, courses: loadCourses(for: startOfTomorrow)),
+            TodayEntry(date: now, courses: today.courses, shareState: today.state),
+            TodayEntry(date: startOfTomorrow, courses: tomorrow.courses, shareState: tomorrow.state),
         ]
         completion(Timeline(entries: entries, policy: .after(startOfDayAfter)))
     }
 
     /// 按 entry 的日期过滤，而不是永远用「当前日期」，
     /// 这样明日零点的 entry 显示的确实是明天的课。
-    private func loadCourses(for date: Date) -> [Course] {
-        guard let defaults = UserDefaults(suiteName: "group.com.zhike.app"),
-              let data = defaults.data(forKey: "zk.courses"),
-              let all = try? JSONDecoder().decode([Course].self, from: data) else { return [] }
+    private func loadCourses(for date: Date) -> (courses: [Course], state: TodayEntry.ShareState) {
+        // App Group 不可用（侧载签名未带 entitlement 等）与未同步要分开提示，
+        // 不能都显示成空白/没课误导用户。
+        guard let defaults = UserDefaults(suiteName: "group.com.zhike.app") else {
+            return ([], .unavailable)
+        }
+        guard let data = defaults.data(forKey: "zk.courses") else {
+            return ([], .noData)
+        }
+        guard let all = try? JSONDecoder().decode([Course].self, from: data) else {
+            return ([], .unavailable)
+        }
         let mine = CourseSchedule.appWeekday(for: date) // 1=周一 ... 7=周日
-        return all.filter { $0.weekday == mine }.sorted { $0.startPeriod < $1.startPeriod }
+        let list = all.filter { $0.weekday == mine }.sorted { $0.startPeriod < $1.startPeriod }
+        return (list, .ok)
     }
 }
 
@@ -71,6 +88,8 @@ struct ZhikeWidgetView: View {
     }
 
     private var accessibilityText: String {
+        if entry.shareState == .unavailable { return "\(title)，共享数据不可用，请打开知课同步" }
+        if entry.shareState == .noData { return "\(title)，尚未同步课程，请打开知课刷新" }
         if entry.courses.isEmpty { return "\(title)，\(emptyText)" }
         let list = entry.courses
             .map { "\($0.name)，第\($0.startPeriod)到\($0.endPeriod)节，\($0.room)" }
@@ -82,7 +101,14 @@ struct ZhikeWidgetView: View {
         VStack(alignment: .leading, spacing: 6) {
             Label(title, systemImage: "calendar").font(.headline)
                 .lineLimit(1).minimumScaleFactor(0.8)
-            if entry.courses.isEmpty {
+            if entry.shareState == .unavailable {
+                Label("共享数据不可用，请打开知课同步；若仍如此，可能是侧载签名未包含 App Group 权限",
+                      systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(.orange)
+            } else if entry.shareState == .noData {
+                Label("尚未同步课程，请打开知课登录并刷新", systemImage: "arrow.clockwise")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if entry.courses.isEmpty {
                 Text(emptyText).foregroundStyle(.secondary)
             } else {
                 ForEach(entry.courses.prefix(visibleLimit)) { (course: Course) in

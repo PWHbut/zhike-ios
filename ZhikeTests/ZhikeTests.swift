@@ -85,6 +85,11 @@ final class ZhikeTests: XCTestCase {
         // 验证码 OCR 归一
         XCTAssertEqual(CaptchaOCR.normalize(["a1b2"]), "a1b2")
         XCTAssertNil(CaptchaOCR.normalize(["abc"]))
+        XCTAssertFalse(CaptchaOCR.Result(code: "a1b2", confidence: 0.2).isReliable)
+        XCTAssertTrue(CaptchaOCR.Result(code: "a1b2", confidence: 0.9).isReliable)
+        XCTAssertEqual(AcademicEndpoint.normalized(" https://jw.example.edu.cn/ "), "https://jw.example.edu.cn")
+        XCTAssertNil(AcademicEndpoint.normalized("jw.example.edu.cn"))
+        XCTAssertNil(AcademicEndpoint.normalized("ftp://x.example.cn"))
     }
 
     // MARK: - Keychain（独立 service，绝不碰真实凭据）

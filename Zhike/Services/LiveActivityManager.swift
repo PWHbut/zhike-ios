@@ -9,6 +9,15 @@ import Foundation
 /// 后台调用会抛错——本类一律静默吞掉，绝不崩溃、绝不弹窗打扰用户。
 @MainActor
 enum LiveActivityManager {
+    /// 实时活动可用状态：区分系统已开启 / 用户在系统设置中关闭，
+    /// 界面据此提示（灵动岛仅 iPhone 14 Pro 及以上，其余机型在锁屏显示）。
+    static var isEnabledBySystem: Bool { ActivityAuthorizationInfo().areActivitiesEnabled }
+    static var statusText: String {
+        isEnabledBySystem
+            ? "已开启：灵动岛机型在灵动岛显示，其余机型在锁屏显示"
+            : "系统设置中已关闭实时活动，请在「设置 → 知课 → 实时活动」中开启"
+    }
+
     /// 下一节课提前多久开始展示 Live Activity（秒）。
     private static let leadTime: TimeInterval = 30 * 60
 
