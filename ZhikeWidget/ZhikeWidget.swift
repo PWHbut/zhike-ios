@@ -42,7 +42,7 @@ struct ZhikeWidgetView: View {
             if entry.courses.isEmpty {
                 Text("今天没有课").foregroundStyle(.secondary)
             } else {
-                ForEach(entry.courses.prefix(3)) { course in
+                ForEach(entry.courses.prefix(3)) { (course: Course) in
                     VStack(alignment: .leading, spacing: 1) {
                         Text(course.name).font(.subheadline.bold()).lineLimit(1)
                         Text("第\(course.startPeriod)-\(course.endPeriod)节 · \(course.room)")

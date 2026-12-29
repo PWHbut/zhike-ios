@@ -92,9 +92,9 @@ struct ContentView: View {
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 7)
-                    .background(tab == item ? Color.accentColor.opacity(0.18) : .clear,
+                    .background(tab == item ? Color.accentColor.opacity(0.18) : Color.clear,
                                 in: Capsule())
-                    .foregroundStyle(tab == item ? Color.accentColor : .secondary)
+                    .foregroundStyle(tab == item ? Color.accentColor : Color.secondary)
                 }
             }
         }

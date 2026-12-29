@@ -35,10 +35,10 @@ struct OverviewView: View {
                 if state.todayCourses.isEmpty {
                     Text("今天没有课").foregroundStyle(.secondary)
                 } else {
-                    ForEach(state.todayCourses) { CourseRow(course: $0) }
+                    ForEach(state.todayCourses) { (course: Course) in CourseRow(course: course) }
                 }
                 Text("近期考试").font(.headline)
-                ForEach(state.exams) { exam in
+                ForEach(state.exams) { (exam: Exam) in
                     HStack {
                         VStack(alignment: .leading) {
                             Text(exam.courseName).font(.headline)
@@ -74,7 +74,7 @@ struct ScheduleView: View {
                     let list = state.courses.filter { $0.weekday == weekday }
                         .sorted { $0.startPeriod < $1.startPeriod }
                     if list.isEmpty { Text("这一天没有课").foregroundStyle(.secondary).padding(.top, 40) }
-                    ForEach(list) { CourseRow(course: $0) }
+                    ForEach(list) { (course: Course) in CourseRow(course: course) }
                 }
                 .padding().padding(.bottom, 90)
             }
@@ -93,7 +93,7 @@ struct FreeRoomsView: View {
                 ForEach(buildings, id: \.self) { Text($0).tag($0) }
             }
             .pickerStyle(.segmented).padding(.horizontal)
-            List(state.freeRooms.filter { building == "全部" || $0.building == building }) { room in
+            List(state.freeRooms.filter { building == "全部" || $0.building == building }) { (room: FreeRoom) in
                 HStack {
                     VStack(alignment: .leading) {
                         Text("\(room.building) \(room.room)").font(.headline)
@@ -119,17 +119,17 @@ struct GradesView: View {
                     StatCard(title: "已修学分", value: String(format: "%.1f", state.grades.reduce(0) { $0 + $1.credit }))
                     StatCard(title: "课程数", value: "\(state.grades.count)")
                 }
-                ForEach(state.grades) { grade in
+                ForEach(state.grades) { (grade: Grade) in
                     HStack {
                         VStack(alignment: .leading) {
                             Text(grade.courseName).font(.headline)
-                            Text("\(grade.term) · \(grade.credit, specifier: "%.1f") 学分")
+                            Text("\(grade.term) · \(String(format: "%.1f", grade.credit)) 学分")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Text("\(grade.score, specifier: "%.0f")")
+                        Text(String(format: "%.0f", grade.score))
                             .font(.title3.bold())
-                            .foregroundStyle(grade.score >= 60 ? .primary : .red)
+                            .foregroundStyle(grade.score >= 60 ? Color.primary : Color.red)
                     }
                     .padding(12)
                     .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
