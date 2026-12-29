@@ -138,7 +138,7 @@ struct ContentView: View {
             notificationButton
         }
         .padding(.horizontal).padding(.vertical, 8)
-        .background(.ultraThinMaterial)
+        .zhikeGlass(in: Rectangle())
     }
 
     private var refreshButton: some View {
@@ -155,7 +155,7 @@ struct ContentView: View {
                 }
             }
             .frame(width: 44, height: 44)
-            .background(.ultraThinMaterial, in: Circle())
+            .zhikeGlass(in: Circle())
         }
         .disabled(state.isLoading)
         .accessibilityLabel(state.isLoading ? "正在刷新" : "刷新")
@@ -168,7 +168,7 @@ struct ContentView: View {
         } label: {
             Image(systemName: notificationIcon)
                 .frame(width: 44, height: 44)
-                .background(.ultraThinMaterial, in: Circle())
+                .zhikeGlass(in: Circle())
                 .overlay(alignment: .topTrailing) {
                     if state.classReminder && notificationStatus == .denied {
                         Circle().fill(Color.red)
@@ -286,9 +286,30 @@ struct ContentView: View {
             }
         }
         .padding(6)
-        .background(.ultraThinMaterial, in: Capsule())
+        .zhikeGlass(in: Capsule())
         .shadow(color: .black.opacity(0.12), radius: 16, y: 6)
         .padding(.horizontal, 14)
         .padding(.bottom, 4)
+    }
+}
+
+
+/// Liquid Glass 适配：iOS 26 起系统提供 glassEffect，iOS 27 沿用同一 API
+/// （材质由系统自动精修，无需改代码）；iOS 17–25 回退系统毛玻璃材质，
+/// 最低版本保持 iOS 17 不丢老设备。用 iOS 27 守卫会让 iOS 26 错失玻璃效果。
+private struct ZhikeGlassBackground<S: Shape>: ViewModifier {
+    let shape: S
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular, in: shape)
+        } else {
+            content.background(.ultraThinMaterial, in: shape)
+        }
+    }
+}
+
+private extension View {
+    func zhikeGlass<S: Shape>(in shape: S) -> some View {
+        modifier(ZhikeGlassBackground(shape: shape))
     }
 }

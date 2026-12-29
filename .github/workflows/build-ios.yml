@@ -22,13 +22,18 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
       - name: Precheck (static checks before spending macOS minutes)
         run: python3 scripts/precheck.py
+
+      - name: Show Xcode / iOS SDK (expect Xcode 27 / iOS 27 SDK)
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
 
       - name: Install XcodeGen
         run: brew install xcodegen

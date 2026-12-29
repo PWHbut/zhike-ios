@@ -201,8 +201,8 @@ def check_swift(path: Path) -> None:
 
     # 被改坏的声明：func 后面不是标识符+'('（如 func defaults.removeObject(...)）
     for ln, line in enumerate(lines, 1):
-        m = re.search(r"\bfunc\s+([^\s({]+)", line)
-        if m and not re.fullmatch(r"[A-Za-z_]\w*|`[^`]+`", m.group(1)):
+        m = re.search(r"\bfunc\s+([A-Za-z_]\w*(?:<[^>]*>)?|`[^`]+`|[^\s({]+)", line)
+        if m and not re.fullmatch(r"[A-Za-z_]\w*(<[^>]+>)?|`[^`]+`", m.group(1)):
             err(path, ln, f"函数声明残留/损坏：func {m.group(1)}")
 
     # 作用域栈：(类型名, 是否 actor, 进入时花括号深度, 已见声明 dict)
