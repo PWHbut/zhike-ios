@@ -6,6 +6,9 @@ import WidgetKit
 final class AppState: ObservableObject {
     @Published var isLoggedIn = false
     @Published var username = ""
+    /// Keychain 里是否有已保存凭据（供登录页决定是否显示生物识别入口）。
+    /// 有凭据不等于已登录：启动时不自动登录，必须经密码或生物识别。
+    @Published private(set) var hasSavedCredentials = false
     @Published var courses: [Course] = []
     @Published var grades: [Grade] = []
     @Published var exams: [Exam] = []
@@ -14,82 +17,218 @@ final class AppState: ObservableObject {
     @Published var errorMessage: String?
     @Published var updatedAt: Date?
 
-    @AppStorage("zk.biometricLogin") var biometricLogin = true
-    @AppStorage("zk.classReminder") var classReminder = true
-    @AppStorage("zk.reminderMinutes") var reminderMinutes = 15
+    // 设置项不用 @AppStorage（在 ObservableObject 里不触发 objectWillChange、不可靠），
+    // 改 @Published + didSet 手动存 UserDefaults，key 与旧版一致、旧值可迁移读回。
+    @Published var biometricLogin: Bool = true {
+        didSet { defaults.set(biometricLogin, forKey: Keys.biometricLogin) }
+    }
+    /// 上课提醒开关。View 不要直接绑定改值，须调用 setClassReminder(_:)，
+    /// 才能走"开时请求权限/排程、关时取消"的完整逻辑。
+    @Published var classReminder: Bool = false {
+        didSet { defaults.set(classReminder, forKey: Keys.classReminder) }
+    }
+    /// 提前提醒分钟数（0...60）。改动后自动按新提前量重排。
+    @Published var reminderMinutes: Int = 15 {
+        didSet {
+            let clamped = min(max(reminderMinutes, 0), 60)
+            if clamped != reminderMinutes { reminderMinutes = clamped }
+            defaults.set(reminderMinutes, forKey: Keys.reminderMinutes)
+            if oldValue != reminderMinutes {
+                Task { [weak self] in await self?.rescheduleClassReminders() }
+            }
+        }
+    }
 
-    // 第一版先用演示数据走通界面；教务移植完成后切到 LiveAcademicService。
-    private let service: AcademicService = MockAcademicService()
+    private enum Keys {
+        static let biometricLogin = "zk.biometricLogin"
+        static let classReminder = "zk.classReminder"
+        static let reminderMinutes = "zk.reminderMinutes"
+        static let widgetCourses = "zk.courses"
+        static let widgetSuite = "group.com.zhike.app"
+    }
 
-    init() {
-        if let saved = KeychainStore.load() {
+    private let service: AcademicService
+    private let defaults: UserDefaults
+    private let keychainService: String
+
+    /// refresh 并发守卫：只有最新一轮 refresh 的结果可以写回状态。
+    private var refreshGeneration = 0
+    /// 提醒重排守卫：关开关/新一轮重排使旧重排失效，防止取消与排程互相覆盖。
+    private var reminderGeneration = 0
+
+    /// 第一版先用演示数据走通界面；教务移植完成后切到 LiveAcademicService。
+    /// service / defaults / keychainService 可注入，单元测试用独立实例隔离真实数据。
+    init(service: AcademicService = MockAcademicService(),
+         defaults: UserDefaults = .standard,
+         keychainService: String = "com.zhike.app.credentials") {
+        self.service = service
+        self.defaults = defaults
+        self.keychainService = keychainService
+
+        // 读回设置（init 内赋值不触发 didSet，不会误写/误排程）。
+        // 上课提醒默认关：开启须经 setClassReminder 请求通知权限，避免"开关开着却没权限"的假开启。
+        biometricLogin = defaults.object(forKey: Keys.biometricLogin) as? Bool ?? true
+        classReminder = defaults.object(forKey: Keys.classReminder) as? Bool ?? false
+        reminderMinutes = min(max(defaults.object(forKey: Keys.reminderMinutes) as? Int ?? 15, 0), 60)
+
+        // 只预填学号、暴露"有已保存凭据"，不自动登录（否则绕过 Face ID）。
+        if let saved = KeychainStore.load(service: keychainService) {
             username = saved.username
-            isLoggedIn = true
+            hasSavedCredentials = true
         }
     }
 
     func login(username: String, password: String) async {
+        let name = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, !password.isEmpty else {
+            errorMessage = "账号或密码为空"
+            return
+        }
         isLoading = true; errorMessage = nil
         defer { isLoading = false }
         do {
-            try await service.login(username: username, password: password)
-            KeychainStore.save(username: username, password: password)
-            self.username = username
+            try await service.login(username: name, password: password)
+            let saved = KeychainStore.save(username: name, password: password, service: keychainService)
+            hasSavedCredentials = saved
+            self.username = name
             isLoggedIn = true
             await refresh()
+            if !saved && errorMessage == nil {
+                errorMessage = "登录成功，但凭据保存失败，下次打开需重新输入密码"
+            }
         } catch {
             errorMessage = error.localizedDescription
         }
     }
 
+    /// 生物识别解锁：验证通过后用已保存凭据真正登录教务，成功才置 isLoggedIn。
     func biometricUnlock() async -> Bool {
-        guard biometricLogin, KeychainStore.load() != nil else { return false }
-        let ok = await BiometricAuth.authenticate()
-        if ok { isLoggedIn = true; await refresh() }
-        return ok
+        guard biometricLogin, let saved = KeychainStore.load(service: keychainService) else {
+            return false
+        }
+        guard await BiometricAuth.authenticate() else { return false }
+        isLoading = true; errorMessage = nil
+        defer { isLoading = false }
+        do {
+            try await service.login(username: saved.username, password: saved.password)
+            username = saved.username
+            hasSavedCredentials = true
+            isLoggedIn = true
+            await refresh()
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
     }
 
     func logout() {
-        KeychainStore.clear()
+        refreshGeneration += 1        // 使进行中的 refresh 结果作废，不回填已清数据
+        reminderGeneration += 1
+        KeychainStore.clear(service: keychainService)
+        hasSavedCredentials = false
         isLoggedIn = false
+        isLoading = false
+        username = ""
+        updatedAt = nil
+        errorMessage = nil
         courses = []; grades = []; exams = []; freeRooms = []
+        clearWidgetShared()
         NotificationManager.cancelAll()
     }
 
     func refresh() async {
+        refreshGeneration += 1
+        let generation = refreshGeneration
         isLoading = true; errorMessage = nil
-        defer { isLoading = false }
+        defer {
+            if generation == refreshGeneration { isLoading = false }
+        }
         do {
             async let c = service.fetchCourses()
             async let g = service.fetchGrades()
             async let e = service.fetchExams()
             async let r = service.fetchFreeRooms()
-            courses = try await c; grades = try await g
-            exams = try await e; freeRooms = try await r
+            let newCourses = try await c
+            let newGrades = try await g
+            let newExams = try await e
+            let newFreeRooms = try await r
+            // 已有更新一轮 refresh（或已退出登录）时，旧结果整批丢弃。
+            guard generation == refreshGeneration else { return }
+            courses = newCourses; grades = newGrades
+            exams = newExams; freeRooms = newFreeRooms
             updatedAt = Date()
             shareToWidget()
+            await rescheduleClassReminders()
         } catch {
+            guard generation == refreshGeneration else { return }
             errorMessage = error.localizedDescription
         }
     }
 
-    /// 把今日课程写进 App Group，供 WidgetKit 小组件读取。
+    // MARK: - 上课提醒
+
+    /// 开/关上课提醒（供 View 的 Toggle 调用，不要直接给 classReminder 赋值）。
+    /// 开：请求通知权限，被拒则开关回关并报错；获准后立即按当前课表排程。
+    /// 关：取消全部上课提醒。
+    func setClassReminder(_ on: Bool) async {
+        if on {
+            let granted = await NotificationManager.requestAuthorization()
+            guard granted else {
+                reminderGeneration += 1
+                classReminder = false
+                errorMessage = "通知权限未开启，无法使用上课提醒，请在系统设置中允许知课发送通知"
+                await NotificationManager.cancelClassReminders()
+                return
+            }
+            classReminder = true
+            await rescheduleClassReminders()
+        } else {
+            reminderGeneration += 1
+            classReminder = false
+            await NotificationManager.cancelClassReminders()
+        }
+    }
+
+    /// 按当前课表重排未来 7 天的上课提醒：先取消旧的，再按节次时间表排新的。
+    /// 开关关/未登录/无通知权限时只取消不排，避免假开启与无权限排程。
+    func rescheduleClassReminders() async {
+        reminderGeneration += 1
+        let generation = reminderGeneration
+        await NotificationManager.cancelClassReminders()
+        guard generation == reminderGeneration, classReminder, isLoggedIn else { return }
+        let status = await NotificationManager.authorizationStatus()
+        guard generation == reminderGeneration, classReminder, isLoggedIn,
+              status == .authorized || status == .provisional else { return }
+        for item in CourseSchedule.upcomingStarts(courses: courses, from: Date(), days: 7) {
+            NotificationManager.scheduleClassReminder(course: item.course, start: item.start,
+                                                      minutesBefore: reminderMinutes)
+        }
+    }
+
+    // MARK: - Widget 共享
+
+    /// 把课程写进 App Group，供 WidgetKit 小组件读取。
     private func shareToWidget() {
-        guard let defaults = UserDefaults(suiteName: "group.com.zhike.app"),
+        guard let shared = UserDefaults(suiteName: Keys.widgetSuite),
               let data = try? JSONEncoder().encode(courses) else { return }
-        defaults.set(data, forKey: "zk.courses")
+        shared.set(data, forKey: Keys.widgetCourses)
+        WidgetCenter.shared.reloadAllTimelines()
+    }
+
+    private func clearWidgetShared() {
+        guard let shared = UserDefaults(suiteName: Keys.widgetSuite) else { return }
+        shared.removeObject(forKey: Keys.widgetCourses)
         WidgetCenter.shared.reloadAllTimelines()
     }
 
     var todayCourses: [Course] {
-        let wd = Calendar.current.component(.weekday, from: Date()) // 1=周日
-        let mine = wd == 1 ? 7 : wd - 1
+        let mine = CourseSchedule.appWeekday(for: Date())
         return courses.filter { $0.weekday == mine }.sorted { $0.startPeriod < $1.startPeriod }
     }
 
+    /// 学分加权平均分。
     var gpa: Double {
-        let totalCredit = grades.reduce(0) { $0 + $1.credit }
-        guard totalCredit > 0 else { return 0 }
-        return grades.reduce(0) { $0 + $1.score * $1.credit } / totalCredit
+        GradeMath.weightedAverage(grades)
     }
 }

@@ -2,17 +2,295 @@ import XCTest
 @testable import Zhike
 
 final class ZhikeTests: XCTestCase {
+
+    // MARK: - Mock / Live 服务
+
     func testMockDataLoads() async throws {
         let service = MockAcademicService()
         let courses = try await service.fetchCourses()
         XCTAssertFalse(courses.isEmpty)
         XCTAssertTrue(courses.allSatisfy { (1...7).contains($0.weekday) })
+        XCTAssertFalse(try await service.fetchGrades().isEmpty)
+        XCTAssertFalse(try await service.fetchExams().isEmpty)
+        XCTAssertFalse(try await service.fetchFreeRooms().isEmpty)
     }
 
-    func testKeychainRoundTrip() {
-        KeychainStore.save(username: "test-user", password: "test-pass")
-        XCTAssertEqual(KeychainStore.load()?.username, "test-user")
-        KeychainStore.clear()
-        XCTAssertNil(KeychainStore.load())
+    func testMockLoginRejectsEmptyCredentials() async {
+        let service = MockAcademicService()
+        do {
+            try await service.login(username: "", password: "")
+            XCTFail("空账号密码应登录失败")
+        } catch {
+            // 预期抛错
+        }
     }
+
+    func testLiveServiceNotConfigured() async {
+        let service = LiveAcademicService()
+        do {
+            _ = try await service.fetchCourses()
+            XCTFail("未移植的真实教务应抛 notConfigured")
+        } catch let error as AcademicError {
+            if case .notConfigured = error {} else { XCTFail("应为 notConfigured，实际 \(error)") }
+        } catch {
+            XCTFail("应抛 AcademicError，实际 \(error)")
+        }
+    }
+
+    // MARK: - Keychain（独立 service，绝不碰真实凭据）
+
+    func testKeychainRoundTripWithIsolatedService() {
+        let service = "com.zhike.app.tests.\(UUID().uuidString)"
+        defer { KeychainStore.clear(service: service) }
+        XCTAssertNil(KeychainStore.load(service: service))
+        XCTAssertTrue(KeychainStore.save(username: "test-user", password: "test-pass", service: service))
+        XCTAssertEqual(KeychainStore.load(service: service)?.username, "test-user")
+        XCTAssertEqual(KeychainStore.load(service: service)?.password, "test-pass")
+        KeychainStore.clear(service: service)
+        XCTAssertNil(KeychainStore.load(service: service))
+    }
+
+    func testKeychainRejectsEmptyValues() {
+        let service = "com.zhike.app.tests.\(UUID().uuidString)"
+        defer { KeychainStore.clear(service: service) }
+        XCTAssertFalse(KeychainStore.save(username: "", password: "x", service: service))
+        XCTAssertFalse(KeychainStore.save(username: "x", password: "", service: service))
+        XCTAssertNil(KeychainStore.load(service: service))
+        // 空值保存不得覆盖已有凭据
+        XCTAssertTrue(KeychainStore.save(username: "keep", password: "keep-pass", service: service))
+        XCTAssertFalse(KeychainStore.save(username: "", password: "", service: service))
+        XCTAssertEqual(KeychainStore.load(service: service)?.username, "keep")
+    }
+
+    // MARK: - Models 纯函数
+
+    func testAppWeekdayConversion() {
+        // Calendar: 1=周日 2=周一 ... 7=周六；应用内: 1=周一 ... 7=周日
+        XCTAssertEqual(CourseSchedule.appWeekday(fromCalendarWeekday: 1), 7) // 周日
+        XCTAssertEqual(CourseSchedule.appWeekday(fromCalendarWeekday: 2), 1) // 周一
+        XCTAssertEqual(CourseSchedule.appWeekday(fromCalendarWeekday: 3), 2)
+        XCTAssertEqual(CourseSchedule.appWeekday(fromCalendarWeekday: 4), 3)
+        XCTAssertEqual(CourseSchedule.appWeekday(fromCalendarWeekday: 5), 4)
+        XCTAssertEqual(CourseSchedule.appWeekday(fromCalendarWeekday: 6), 5)
+        XCTAssertEqual(CourseSchedule.appWeekday(fromCalendarWeekday: 7), 6) // 周六
+        // 越界输入归一化不崩溃
+        XCTAssertEqual(CourseSchedule.appWeekday(fromCalendarWeekday: 8), 7)
+        XCTAssertEqual(CourseSchedule.appWeekday(fromCalendarWeekday: 0), 6)
+    }
+
+    func testPeriodStartTimes() {
+        XCTAssertEqual(CourseSchedule.periodStart(period: 1), PeriodTime(hour: 8, minute: 0))
+        XCTAssertNotNil(CourseSchedule.periodStart(period: 12))
+        XCTAssertNil(CourseSchedule.periodStart(period: 0))
+        XCTAssertNil(CourseSchedule.periodStart(period: 13))
+        // 节次越靠后开始越晚
+        var previous = -1
+        for period in 1...12 {
+            let time = CourseSchedule.periodStart(period: period)
+            XCTAssertNotNil(time)
+            XCTAssertGreaterThan(time?.minutesOfDay ?? -1, previous)
+            previous = time?.minutesOfDay ?? previous
+        }
+    }
+
+    func testWeightedAverage() {
+        XCTAssertEqual(GradeMath.weightedAverage([]), 0, accuracy: 0.001)
+        let grades = [
+            Grade(id: "a", courseName: "高数", score: 88, credit: 5, term: "t"),
+            Grade(id: "b", courseName: "英语", score: 92, credit: 3, term: "t")
+        ]
+        XCTAssertEqual(GradeMath.weightedAverage(grades), 89.5, accuracy: 0.001)
+        XCTAssertEqual(GradeMath.totalCredit(grades), 8, accuracy: 0.001)
+        // 零/负学分不参与，也不除零
+        let zeroCredit = [Grade(id: "c", courseName: "x", score: 100, credit: 0, term: "t")]
+        XCTAssertEqual(GradeMath.weightedAverage(zeroCredit), 0, accuracy: 0.001)
+    }
+
+    func testSafeColorIndex() {
+        XCTAssertEqual(CourseSchedule.safeColorIndex(0, paletteCount: 8), 0)
+        XCTAssertEqual(CourseSchedule.safeColorIndex(7, paletteCount: 8), 7)
+        XCTAssertEqual(CourseSchedule.safeColorIndex(8, paletteCount: 8), 0)
+        XCTAssertEqual(CourseSchedule.safeColorIndex(9, paletteCount: 8), 1)
+        XCTAssertEqual(CourseSchedule.safeColorIndex(-1, paletteCount: 8), 7)
+        XCTAssertEqual(CourseSchedule.safeColorIndex(-8, paletteCount: 8), 0)
+        XCTAssertEqual(CourseSchedule.safeColorIndex(3, paletteCount: 0), 0)
+        let course = Course(id: "c", name: "n", teacher: "", room: "", weekday: 1,
+                            startPeriod: 1, endPeriod: 2, weeks: "", colorIndex: -2)
+        XCTAssertEqual(course.safeColorIndex(paletteCount: 8), 6)
+    }
+
+    func testUpcomingStarts() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
+        // 2026-12-28 是周一，07:00（UTC）时周一第 1 节（08:00）还没开始
+        let mondayMorning = calendar.date(from: DateComponents(
+            year: 2026, month: 12, day: 28, hour: 7, minute: 0)) ?? Date()
+        XCTAssertEqual(CourseSchedule.appWeekday(for: mondayMorning, calendar: calendar), 1)
+
+        let mondayCourse = Course(id: "m", name: "周一课", teacher: "", room: "", weekday: 1,
+                                  startPeriod: 1, endPeriod: 2, weeks: "", colorIndex: 0)
+        let tuesdayCourse = Course(id: "t", name: "周二课", teacher: "", room: "", weekday: 2,
+                                   startPeriod: 3, endPeriod: 4, weeks: "", colorIndex: 1)
+        let upcoming = CourseSchedule.upcomingStarts(
+            courses: [tuesdayCourse, mondayCourse], from: mondayMorning, days: 7, calendar: calendar)
+        XCTAssertEqual(upcoming.count, 2)
+        XCTAssertEqual(upcoming.first?.course.id, "m")
+        XCTAssertEqual(calendar.component(.day, from: upcoming[0].start), 28)
+        XCTAssertEqual(calendar.component(.hour, from: upcoming[0].start), 8)
+        XCTAssertEqual(upcoming.last?.course.id, "t")
+        XCTAssertEqual(calendar.component(.day, from: upcoming[1].start), 29)
+
+        // 周一 09:00 时今天的课已开始，下一次是下周一（仍在未来 7 天内）
+        let mondayLate = calendar.date(from: DateComponents(
+            year: 2026, month: 12, day: 28, hour: 9, minute: 0)) ?? Date()
+        let next = CourseSchedule.upcomingStarts(
+            courses: [mondayCourse], from: mondayLate, days: 7, calendar: calendar)
+        XCTAssertEqual(next.count, 1)
+        XCTAssertEqual(calendar.component(.month, from: next[0].start), 1)
+        XCTAssertEqual(calendar.component(.day, from: next[0].start), 4)
+
+        XCTAssertTrue(CourseSchedule.upcomingStarts(
+            courses: [mondayCourse], from: mondayMorning, days: 0, calendar: calendar).isEmpty)
+    }
+
+    // MARK: - AppState
+
+    @MainActor
+    private func makeIsolatedState() -> (state: AppState, defaults: UserDefaults,
+                                         suite: String, keychainService: String) {
+        let suite = "com.zhike.app.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite) ?? .standard
+        let keychainService = "com.zhike.app.tests.\(UUID().uuidString)"
+        let state = AppState(service: MockAcademicService(), defaults: defaults,
+                             keychainService: keychainService)
+        return (state, defaults, suite, keychainService)
+    }
+
+    @MainActor
+    func testInitDoesNotAutoLoginButPrefillsUsername() {
+        let suite = "com.zhike.app.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite) ?? .standard
+        let keychainService = "com.zhike.app.tests.\(UUID().uuidString)"
+        defer {
+            KeychainStore.clear(service: keychainService)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        XCTAssertTrue(KeychainStore.save(username: "2026001", password: "pw", service: keychainService))
+        let state = AppState(service: MockAcademicService(), defaults: defaults,
+                             keychainService: keychainService)
+        XCTAssertFalse(state.isLoggedIn, "有 Keychain 凭据不得自动登录（绕过 Face ID）")
+        XCTAssertEqual(state.username, "2026001")
+        XCTAssertTrue(state.hasSavedCredentials)
+    }
+
+    @MainActor
+    func testSettingsPersistAcrossInstances() {
+        let made = makeIsolatedState()
+        defer {
+            KeychainStore.clear(service: made.keychainService)
+            made.defaults.removePersistentDomain(forName: made.suite)
+        }
+        // 默认值：生物识别开、上课提醒关（须经 setClassReminder 请求权限）、提前 15 分钟
+        XCTAssertTrue(made.state.biometricLogin)
+        XCTAssertFalse(made.state.classReminder)
+        XCTAssertEqual(made.state.reminderMinutes, 15)
+
+        made.state.biometricLogin = false
+        made.state.reminderMinutes = 30
+        made.state.reminderMinutes = 999   // 应钳制到 60
+        XCTAssertEqual(made.state.reminderMinutes, 60)
+        made.state.reminderMinutes = 30
+
+        let reloaded = AppState(service: MockAcademicService(), defaults: made.defaults,
+                                keychainService: made.keychainService)
+        XCTAssertFalse(reloaded.biometricLogin)
+        XCTAssertEqual(reloaded.reminderMinutes, 30)
+    }
+
+    @MainActor
+    func testLoginThenLogoutClearsEverything() async {
+        let made = makeIsolatedState()
+        defer {
+            KeychainStore.clear(service: made.keychainService)
+            made.defaults.removePersistentDomain(forName: made.suite)
+        }
+        let state = made.state
+        await state.login(username: "2026001", password: "pw")
+        XCTAssertTrue(state.isLoggedIn)
+        XCTAssertTrue(state.hasSavedCredentials)
+        XCTAssertFalse(state.courses.isEmpty)
+        XCTAssertNotNil(state.updatedAt)
+        XCTAssertEqual(KeychainStore.load(service: made.keychainService)?.username, "2026001")
+
+        state.logout()
+        XCTAssertFalse(state.isLoggedIn)
+        XCTAssertFalse(state.hasSavedCredentials)
+        XCTAssertEqual(state.username, "")
+        XCTAssertNil(state.updatedAt)
+        XCTAssertTrue(state.courses.isEmpty)
+        XCTAssertTrue(state.grades.isEmpty)
+        XCTAssertNil(KeychainStore.load(service: made.keychainService))
+    }
+
+    @MainActor
+    func testSetClassReminderOffPersists() async {
+        let made = makeIsolatedState()
+        defer {
+            KeychainStore.clear(service: made.keychainService)
+            made.defaults.removePersistentDomain(forName: made.suite)
+        }
+        await made.state.setClassReminder(false)
+        XCTAssertFalse(made.state.classReminder)
+        let reloaded = AppState(service: MockAcademicService(), defaults: made.defaults,
+                                keychainService: made.keychainService)
+        XCTAssertFalse(reloaded.classReminder)
+        // 注：开启路径会弹系统通知权限框，不在单元测试里触发；
+        // 被拒回关+报错逻辑由 setClassReminder 保证，真机/模拟器手动验证。
+    }
+
+    @MainActor
+    func testRefreshGenerationGuardDropsStaleResult() async {
+        let suite = "com.zhike.app.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite) ?? .standard
+        let keychainService = "com.zhike.app.tests.\(UUID().uuidString)"
+        defer {
+            KeychainStore.clear(service: keychainService)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let stub = SlowFirstFetchService()
+        let state = AppState(service: stub, defaults: defaults, keychainService: keychainService)
+
+        let first = Task { await state.refresh() }       // 慢：返回旧数据
+        try? await Task.sleep(nanoseconds: 100_000_000) // 确保第一轮已进入 fetch
+        await state.refresh()                            // 快：返回新数据
+        await first.value                                // 旧结果后到，必须被丢弃
+        XCTAssertEqual(state.courses.first?.id, "new")
+        XCTAssertFalse(state.isLoading)
+    }
+}
+
+/// 第一次 fetchCourses 慢且返回旧数据，之后返回新数据，用于验证 refresh 竞态守卫。
+private final class SlowFirstFetchService: AcademicService {
+    private let lock = NSLock()
+    private var fetchCount = 0
+
+    func login(username: String, password: String) async throws {}
+
+    func fetchCourses() async throws -> [Course] {
+        lock.lock()
+        fetchCount += 1
+        let count = fetchCount
+        lock.unlock()
+        if count == 1 {
+            try await Task.sleep(nanoseconds: 400_000_000)
+            return [Course(id: "old", name: "旧课", teacher: "", room: "", weekday: 1,
+                           startPeriod: 1, endPeriod: 2, weeks: "", colorIndex: 0)]
+        }
+        return [Course(id: "new", name: "新课", teacher: "", room: "", weekday: 1,
+                       startPeriod: 1, endPeriod: 2, weeks: "", colorIndex: 0)]
+    }
+
+    func fetchGrades() async throws -> [Grade] { [] }
+    func fetchExams() async throws -> [Exam] { [] }
+    func fetchFreeRooms() async throws -> [FreeRoom] { [] }
 }

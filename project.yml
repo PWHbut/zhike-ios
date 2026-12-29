@@ -17,15 +17,26 @@ targets:
     platform: iOS
     sources:
       - path: Zhike
+        excludes:
+          - "PrivacyInfo.xcprivacy"
+          - "**/PrivacyInfo.xcprivacy"
+      - path: Zhike/PrivacyInfo.xcprivacy
     info:
       path: Zhike/Info.plist
       properties:
         CFBundleDisplayName: 知课
-        UILaunchStoryboardName: ""
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        UILaunchScreen: {}
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+        "UISupportedInterfaceOrientations~ipad":
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
         NSFaceIDUsageDescription: 使用 Face ID 快速登录知课
         NSCameraUsageDescription: 扫描二维码签到或绑定设备
         NSLocationWhenInUseUsageDescription: 获取当前位置的天气
@@ -46,11 +57,17 @@ targets:
     platform: iOS
     sources:
       - path: ZhikeWidget
+        excludes:
+          - "PrivacyInfo.xcprivacy"
+          - "**/PrivacyInfo.xcprivacy"
+      - path: ZhikeWidget/PrivacyInfo.xcprivacy
       - path: Zhike/Models/Models.swift
     info:
       path: ZhikeWidget/Info.plist
       properties:
         CFBundleDisplayName: 知课小组件
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     entitlements:
