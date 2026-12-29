@@ -273,9 +273,7 @@ final class AppState: ObservableObject {
         WidgetCenter.shared.reloadAllTimelines()
     }
 
-    private func defaults.removeObject(forKey: Keys.cache)
-        Task { await LiveActivityManager.endAll() }
-        clearWidgetShared() {
+    private func clearWidgetShared() {
         guard let shared = UserDefaults(suiteName: Keys.widgetSuite) else { return }
         shared.removeObject(forKey: Keys.widgetCourses)
         WidgetCenter.shared.reloadAllTimelines()
