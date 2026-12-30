@@ -35,8 +35,17 @@ enum ZK {
     static let spacing: CGFloat = 12
     static let pagePadding: CGFloat = 16
 
-    /// 底栏药丸/页面切换共用弹簧（弹动效果开关关时不用，见 ContentView）。
+    /// 全 App 共用 iOS 原生弹簧：切页、药丸、展开与分段切换统一手感。
     static let spring: Animation = .spring(response: 0.35, dampingFraction: 0.8)
+    /// 弹动效果关闭时的平滑原生过渡（不回弹，仍流畅自然）。
+    static let smooth: Animation = .easeInOut(duration: 0.2)
+
+    /// 统一动画口径：系统「减弱动态效果」优先（无动画），
+    /// 其次弹动开关决定弹簧或平滑过渡。各页禁止散写动画参数。
+    static func animation(bounceEnabled: Bool, reduceMotion: Bool) -> Animation? {
+        if reduceMotion { return nil }
+        return bounceEnabled ? spring : smooth
+    }
 
     // MARK: - 课程配色（12 色，同课同色）
 
@@ -79,6 +88,13 @@ private extension UIColor {
 }
 
 extension View {
+    /// 按统一口径给状态变化加原生动画（减弱动态效果时自动无动画）。
+    func zkAnimation<Value: Equatable>(value: Value, bounceEnabled: Bool,
+                                       reduceMotion: Bool) -> some View {
+        animation(ZK.animation(bounceEnabled: bounceEnabled,
+                               reduceMotion: reduceMotion), value: value)
+    }
+
     /// 统一卡片外观：卡片底色 + 16 圆角 + 细边框（内边距由调用方决定）。
     func zkCard() -> some View {
         background(ZK.card, in: RoundedRectangle(cornerRadius: ZK.radiusCard, style: .continuous))

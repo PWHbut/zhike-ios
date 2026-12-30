@@ -545,6 +545,7 @@ struct ScheduleView: View {
     @EnvironmentObject var state: AppState
     @Binding var showLogin: Bool
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// 突出本周（默认开）：本周不上的课弱化并标注，不隐藏，避免误以为没课。
     @State private var highlightCurrentWeek = true
     /// 切周：0 = 跟随当前周；1...24 为用户选定周（左右滑/步进切换，HIG 手势）。
@@ -656,7 +657,9 @@ struct ScheduleView: View {
         .padding(.top, ZK.spacing)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(ZK.background)
-        .animation(ZK.spring, value: highlightCurrentWeek)
+        .zkAnimation(value: highlightCurrentWeek,
+                     bounceEnabled: state.bounceEnabled,
+                     reduceMotion: reduceMotion)
         .task { notificationStatus = await state.reconcileNotificationPermission() }
         // 回前台复核权限（G9）：系统设置里关掉通知后横幅与开关立即对齐。
         .onChange(of: scenePhase) { _, phase in
@@ -1365,7 +1368,8 @@ struct MoreView: View {
                     case .notices:
                         NoticesView(notices: state.notices,
                                     onRefresh: { await state.refreshNotices() },
-                                    onMarkRead: { state.markNoticeRead($0) })
+                                    onMarkRead: { state.markNoticeRead($0) },
+                                    bounceEnabled: state.bounceEnabled)
                     case .search:
                         GlobalSearchView(onNavigate: { key in
                             sheetDestination = nil
@@ -1751,6 +1755,7 @@ struct MoreView: View {
 /// 不传（如 sheet 内嵌）则本页自带登录 sheet，保证两种接法都可用。
 struct ExamsView: View {
     @EnvironmentObject var state: AppState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var showLogin: Binding<Bool>? = nil
     @State private var localShowLogin = false
     /// 0 = 未考，1 = 已考。
@@ -1827,7 +1832,8 @@ struct ExamsView: View {
             }
             .padding(ZK.pagePadding)
             .contentWidthLimit()
-            .animation(ZK.spring, value: segment)
+            .zkAnimation(value: segment, bounceEnabled: state.bounceEnabled,
+                         reduceMotion: reduceMotion)
         }
         .background(ZK.background)
         .refreshable { await state.refresh() }

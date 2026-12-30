@@ -248,8 +248,7 @@ struct ContentView: View {
 
     /// 切页/药丸动画：减弱动态效果时无动画；弹动开用弹簧，关用平滑过渡。
     private var switchAnimation: Animation? {
-        if reduceMotion { return nil }
-        return state.bounceEnabled ? ZK.spring : .easeInOut(duration: 0.2)
+        ZK.animation(bounceEnabled: state.bounceEnabled, reduceMotion: reduceMotion)
     }
 
     private func selectTab(_ item: Tab) {
@@ -320,8 +319,10 @@ struct ContentView: View {
         // 切页动效：淡入 + 轻位移（减弱动态效果时 switchAnimation 为 nil 直接切换）。
         // id 随 tab 变，入场/离场过渡才成立；各页本就互斥重建，无状态回归。
         .id(tab)
-        .transition(.opacity.combined(with: .offset(y: 8)))
-        .animation(switchAnimation, value: tab)
+        .transition(reduceMotion ? .opacity
+                    : .opacity.combined(with: .offset(y: 8)))
+        .zkAnimation(value: tab, bounceEnabled: state.bounceEnabled,
+                     reduceMotion: reduceMotion)
     }
 
     /// 顶栏：概览页时段问候 + 中文日期，其余页页标题；
@@ -471,7 +472,8 @@ struct ContentView: View {
                 if state.isLoggedIn && state.noticesEnabled {
                     NoticesView(notices: state.notices,
                                 onRefresh: { await state.refreshNotices() },
-                                onMarkRead: { state.markNoticeRead($0) })
+                                onMarkRead: { state.markNoticeRead($0) },
+                                bounceEnabled: state.bounceEnabled)
                 } else {
                     List {
                         Section("通知中心") {

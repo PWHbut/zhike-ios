@@ -228,6 +228,9 @@ struct NoticesView: View {
     let notices: [AcademicNotice]
     let onRefresh: () async -> Void
     let onMarkRead: (String) -> Void
+    var bounceEnabled: Bool = true
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var filter = 0 // 0 全部 / 1 未读 / 2 变动留档
     @State private var expandedID: String?
@@ -297,7 +300,8 @@ struct NoticesView: View {
         let expanded = expandedID == notice.id
         VStack(alignment: .leading, spacing: 8) {
             Button {
-                withAnimation(ZK.spring) {
+                withAnimation(ZK.animation(bounceEnabled: bounceEnabled,
+                                           reduceMotion: reduceMotion)) {
                     expandedID = expanded ? nil : notice.id
                 }
                 if !notice.isRead { onMarkRead(notice.id) }

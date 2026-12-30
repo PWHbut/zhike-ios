@@ -111,10 +111,19 @@ final class GradePlanTests: XCTestCase {
         default:
             XCTFail("目标 3.8 应可达")
         }
-        // 目标 3.0：全 0 分也已达标
-        XCTAssertEqual(GradeSandboxMath.requiredForTargetGPA(3.0, grades: grades,
+        // 目标 2.0：假设课全 0 分时 GPA=(20+0)/10=2.0，恰好已达标
+        XCTAssertEqual(GradeSandboxMath.requiredForTargetGPA(2.0, grades: grades,
                                                             courses: hypo),
                        .alreadyMet)
+        // 目标 3.0 并非已达标：需平均绩点 (3.0×10−20)/5=2.0 → 统一至少 68 分
+        switch GradeSandboxMath.requiredForTargetGPA(3.0, grades: grades,
+                                                     courses: hypo) {
+        case .achievable(let point, let score):
+            XCTAssertEqual(point, 2.0, accuracy: 0.001)
+            XCTAssertEqual(score, 68, accuracy: 0.001)
+        default:
+            XCTFail("目标 3.0 应需假设课平均绩点 2.0")
+        }
         // 无假设课学分
         XCTAssertEqual(GradeSandboxMath.requiredForTargetGPA(3.5, grades: grades,
                                                             courses: []),
