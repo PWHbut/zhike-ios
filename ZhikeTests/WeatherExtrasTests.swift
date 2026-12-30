@@ -43,7 +43,13 @@ final class WeatherExtrasTests: XCTestCase {
         XCTAssertEqual(WeatherExtrasLogic.compassText(degrees: 359), "北")
         XCTAssertEqual(WeatherExtrasLogic.compassText(degrees: 360), "北")
         XCTAssertEqual(WeatherExtrasLogic.compassText(degrees: -90), "西")
-        XCTAssertEqual(WeatherExtrasLogic.compassText(degrees: 22.5), "东北")
+        // 16 方位：22.5° 是「北东北」中心（非 8 方位的东北边界），
+        // 11.25° 起入北东北、33.75° 起入东北。
+        XCTAssertEqual(WeatherExtrasLogic.compassText(degrees: 11.24), "北")
+        XCTAssertEqual(WeatherExtrasLogic.compassText(degrees: 11.25), "北东北")
+        XCTAssertEqual(WeatherExtrasLogic.compassText(degrees: 22.5), "北东北")
+        XCTAssertEqual(WeatherExtrasLogic.compassText(degrees: 33.74), "北东北")
+        XCTAssertEqual(WeatherExtrasLogic.compassText(degrees: 33.75), "东北")
         XCTAssertNil(WeatherExtrasLogic.compassText(degrees: nil))
         XCTAssertNil(WeatherExtrasLogic.compassText(degrees: .infinity))
     }
