@@ -115,10 +115,27 @@ private struct ZKEmptyCard: View {
     }
 }
 
+/// 课程来源/冲突小角标（自加课标记、冲突角标共用）。
+private struct ZKCourseBadge: View {
+    let text: String
+    var color: Color = ZK.primary
+    var body: some View {
+        Text(text)
+            .font(.caption2.bold())
+            .foregroundStyle(color)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(color.opacity(0.14), in: Capsule())
+            .fixedSize()
+    }
+}
+
 struct CourseRow: View {
     let course: Course
     /// 本周不上的课弱化显示（课表「突出本周」开启时），并标注「本周不上」。
     var dimmed: Bool = false
+    /// 与其他课同星期节次周次重叠（合并课表冲突口径），显示冲突角标。
+    var isConflict: Bool = false
+    private var isCustom: Bool { CustomCourse.isCustomID(course.id) }
     /// 课程 12 色调色板（ZK.courseColor 内部安全取模，负数/越界不崩溃）。
     private var color: Color { ZK.courseColor(course.colorIndex) }
     var body: some View {
@@ -127,8 +144,12 @@ struct CourseRow: View {
                 .fill(color)
                 .frame(width: 5)
             VStack(alignment: .leading, spacing: 3) {
-                Text(course.name).font(.headline).foregroundStyle(ZK.textPrimary)
-                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 6) {
+                    Text(course.name).font(.headline).foregroundStyle(ZK.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if isCustom { ZKCourseBadge(text: "自加") }
+                    if isConflict { ZKCourseBadge(text: "冲突", color: ZK.danger) }
+                }
                 Text(detailText)
                     .font(.subheadline).foregroundStyle(ZK.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -298,7 +319,8 @@ struct OverviewView: View {
     }
 
     private var overviewBody: some View {
-        ScrollView {
+        let conflictIDs = state.conflictingCourseIDs
+        return ScrollView {
             VStack(alignment: .leading, spacing: ZK.spacing) {
                 kpiRow
                 if state.weatherEnabled { weatherEntryCard }
@@ -312,7 +334,8 @@ struct OverviewView: View {
                 } else {
                     LazyVGrid(columns: cardColumns, spacing: ZK.spacing) {
                         ForEach(state.todayCourses) { (course: Course) in
-                            CourseRow(course: course)
+                            CourseRow(course: course,
+                                      isConflict: conflictIDs.contains(course.id))
                         }
                     }
                 }
@@ -533,9 +556,11 @@ struct ScheduleView: View {
     private var displayWeek: Int {
         selectedWeek > 0 ? selectedWeek : max(currentWeek, 1)
     }
+    /// 合并课表（教务+自加，开关关只剩教务）再叠搜索/只看该周筛选；
+    /// 冲突角标按未筛选的合并全表口径（见 WeekGridView 入参）。
     private var filteredCourses: [Course] {
         let q = courseQuery.trimmingCharacters(in: .whitespaces).lowercased()
-        return state.courses.filter { course in
+        return state.mergedCourses.filter { course in
             if onlySelectedWeek, !CourseSchedule.isInWeek(course, week: displayWeek) {
                 return false
             }
@@ -610,7 +635,7 @@ struct ScheduleView: View {
             .padding(12)
             .zkCard()
             .padding(.horizontal, ZK.pagePadding)
-            if state.courses.isEmpty {
+            if state.mergedCourses.isEmpty {
                 Text("暂无课表数据，下拉刷新重试")
                     .font(.subheadline).foregroundStyle(ZK.textSecondary)
                     .padding(.horizontal, ZK.pagePadding)
@@ -618,7 +643,8 @@ struct ScheduleView: View {
             // iPhone 与 iPad 统一整周网格：列宽保底、宽度不足时横向滚动，
             // 不再用星期分段列表（网格课程块已带无障碍标签）。
             WeekGridView(courses: filteredCourses, names: names,
-                         currentWeek: displayWeek, highlightCurrentWeek: highlightCurrentWeek)
+                         currentWeek: displayWeek, highlightCurrentWeek: highlightCurrentWeek,
+                         conflictingIDs: state.conflictingCourseIDs)
                 .refreshable { await state.refresh() }
                 .gesture(DragGesture(minimumDistance: 60).onEnded { value in
                     // 横向滑动切周（与网格横向滚动并存：大位移才切周）。
@@ -649,6 +675,8 @@ struct WeekGridView: View {
     let names: [String]
     var currentWeek: Int = 0
     var highlightCurrentWeek: Bool = true
+    /// 合并全表冲突课程 id（筛选后仍按全表口径标角标，不因搜索消失）。
+    var conflictingIDs: Set<String> = []
 
     // 尺寸随 Dynamic Type 缩放（ScaledMetric），大字号下行高/列宽跟着长，
     // 课程块文字不被写死行高裁掉；宽度不足时横向滚动兜底（见 body）。
@@ -762,7 +790,8 @@ struct WeekGridView: View {
                 }.count
                 CourseGridCard(course: course,
                                dimmed: highlightCurrentWeek
-                                   && !CourseSchedule.isInWeek(course, week: currentWeek))
+                                   && !CourseSchedule.isInWeek(course, week: currentWeek),
+                               isConflict: conflictingIDs.contains(course.id))
                     .frame(width: columnWidth - CGFloat(min(lane, 3)) * 6,
                            height: CGFloat(span) * rowHeight + CGFloat(span - 1) * spacing)
                     .offset(x: x(forWeekday: course.weekday, columnWidth: columnWidth)
@@ -778,6 +807,9 @@ struct CourseGridCard: View {
     let course: Course
     /// 本周不上的课弱化显示（与列表同一口径）。
     var dimmed: Bool = false
+    /// 与其他课冲突（合并口径），块内显示冲突角标。
+    var isConflict: Bool = false
+    private var isCustom: Bool { CustomCourse.isCustomID(course.id) }
     private var color: Color { ZK.courseColor(course.colorIndex) }
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -786,6 +818,12 @@ struct CourseGridCard: View {
             Text(course.name).font(.caption.bold()).foregroundStyle(ZK.textPrimary)
                 .minimumScaleFactor(0.7)
                 .fixedSize(horizontal: false, vertical: true)
+            if isCustom || isConflict {
+                HStack(spacing: 4) {
+                    if isCustom { ZKCourseBadge(text: "自加") }
+                    if isConflict { ZKCourseBadge(text: "冲突", color: ZK.danger) }
+                }
+            }
             Text(course.room).font(.caption2).foregroundStyle(ZK.textSecondary)
                 .minimumScaleFactor(0.7)
                 .fixedSize(horizontal: false, vertical: true)
@@ -807,7 +845,7 @@ struct CourseGridCard: View {
         }
         .clipped()
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(course.name)，第\(course.startPeriod)到\(course.endPeriod)节，\(course.room)，\(course.teacher)\(dimmed ? "，本周不上" : "")")
+        .accessibilityLabel("\(course.name)\(isCustom ? "，自加课" : "")\(isConflict ? "，与其他课程时间冲突" : "")，第\(course.startPeriod)到\(course.endPeriod)节，\(course.room)，\(course.teacher)\(dimmed ? "，本周不上" : "")")
         .contextMenu {
             Button {
                 UIPasteboard.general.string =
@@ -1256,6 +1294,7 @@ private struct ZKInfoRow: View {
 private enum MoreDestination: String, Identifiable {
     case exams, grades, freerooms, settings, notices, search, training, profile
     case report, weather, electricity, lexiaotong, chaoxing
+    case customcourses, canvas, sandbox, studytree
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -1272,6 +1311,10 @@ private enum MoreDestination: String, Identifiable {
         case .electricity: return "电费"
         case .lexiaotong: return "乐校通"
         case .chaoxing: return "学习通"
+        case .customcourses: return "自加课"
+        case .canvas: return "画布排课"
+        case .sandbox: return "成绩预测沙盘"
+        case .studytree: return "培养修读树"
         }
     }
 }
@@ -1380,6 +1423,16 @@ struct MoreView: View {
                                     campusNotice = "未检测到乐校通官方 App，请先安装后重试"
                                 } }
                             })
+                    case .customcourses:
+                        CustomCoursesView(academicCourses: state.courses,
+                                          store: state.customCourseStore,
+                                          hapticsEnabled: state.hapticsEnabled)
+                    case .canvas:
+                        CanvasScheduleView(academicCourses: state.courses,
+                                           store: state.customCourseStore,
+                                           hapticsEnabled: state.hapticsEnabled)
+                    case .sandbox: GradeSandboxView()
+                    case .studytree: StudyTreeView()
                     case .chaoxing:
                         ChaoxingView(items: state.chaoxingItems, bound: chaoxingBound,
                                      message: state.chaoxingMessage,
@@ -1589,6 +1642,32 @@ struct MoreView: View {
             ZKNavRow(icon: "doc.text", title: "学期报告",
                      subtitle: "汇总可复制分享") {
                 navigate("report")
+            }
+            if state.customCourseEnabled {
+                ZKRowDivider()
+                ZKNavRow(icon: "calendar.badge.plus", title: "自加课",
+                         subtitle: "本地自加课，合并进课表/概览/提醒/小组件",
+                         value: state.customCourseStore.courses.isEmpty
+                             ? nil : "\(state.customCourseStore.courses.count) 门") {
+                    navigate("customcourses")
+                }
+                ZKRowDivider()
+                ZKNavRow(icon: "tablecells", title: "画布排课",
+                         subtitle: "整周网格点选/拖选节次生成自加课") {
+                    navigate("canvas")
+                }
+            }
+            if state.gradePlanEnabled {
+                ZKRowDivider()
+                ZKNavRow(icon: "chart.line.uptrend.xyaxis", title: "成绩预测沙盘",
+                         subtitle: "假设在修/未修/重修分数试算 GPA 与目标") {
+                    navigate("sandbox")
+                }
+                ZKRowDivider()
+                ZKNavRow(icon: "list.bullet.indent", title: "培养修读树",
+                         subtitle: "按分类看已通过/在修/未通过与学分缺口") {
+                    navigate("studytree")
+                }
             }
             ZKRowDivider()
             VStack(alignment: .leading, spacing: 8) {
@@ -2076,6 +2155,14 @@ struct SettingsView: View {
             ZKToggleRow(title: "自动同步",
                         subtitle: "使用中每 3 分钟同步教务，派生页面/小组件/提醒跟随更新",
                         isOn: $state.autoSyncEnabled)
+            ZKRowDivider()
+            ZKToggleRow(title: "自加课与画布排课",
+                        subtitle: "本地自加课合并进课表/概览/提醒/小组件；关闭只隐藏入口与合并显示，不删数据",
+                        isOn: $state.customCourseEnabled)
+            ZKRowDivider()
+            ZKToggleRow(title: "成绩预测与修读树",
+                        subtitle: "预测沙盘试算 GPA、培养修读树看分类缺口；关闭只隐藏入口，不删本地情景",
+                        isOn: $state.gradePlanEnabled)
             ZKRowDivider()
             ZKInfoRow(icon: "clock", title: "数据更新于",
                       value: updatedText,

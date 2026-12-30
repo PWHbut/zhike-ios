@@ -341,6 +341,48 @@ final class ZhikeTests: XCTestCase {
     }
 
     @MainActor
+    func testCustomCourseAndGradePlanTogglesAndMergedCourses() {
+        let suite = "com.zhike.app.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite) ?? .standard
+        let keychainService = "com.zhike.app.tests.\(UUID().uuidString)"
+        defer {
+            KeychainStore.clear(service: keychainService)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let store = CustomCourseStore(defaults: defaults)
+        let state = AppState(service: MockAcademicService(), defaults: defaults,
+                             keychainService: keychainService,
+                             customCourseStore: store)
+        // 新功能开关默认开（本地选择至上，关后持久化、升级不恢复默认）。
+        XCTAssertTrue(state.customCourseEnabled)
+        XCTAssertTrue(state.gradePlanEnabled)
+
+        state.courses = [Course(id: "a1", name: "高等数学", teacher: "", room: "",
+                                weekday: 1, startPeriod: 1, endPeriod: 2,
+                                weeks: "1-16周", colorIndex: 0)]
+        XCTAssertEqual(state.mergedCourses.map(\.id), ["a1"])
+        store.add(CustomCourse(name: "自习课", weekday: 1, startPeriod: 2,
+                               endPeriod: 3, startWeek: 1, endWeek: 16))
+        XCTAssertEqual(state.mergedCourses.count, 2)
+        XCTAssertTrue(state.mergedCourses.contains { CustomCourse.isCustomID($0.id) })
+        // 与教务课第2节重叠且周次有交集，冲突集合含两门。
+        XCTAssertEqual(state.conflictingCourseIDs.count, 2)
+
+        // 关开关：合并只回教务课，自加课数据保留；重开恢复合并。
+        state.customCourseEnabled = false
+        state.gradePlanEnabled = false
+        XCTAssertEqual(state.mergedCourses.map(\.id), ["a1"])
+        XCTAssertEqual(store.courses.count, 1)
+        let reloaded = AppState(service: MockAcademicService(), defaults: defaults,
+                                keychainService: keychainService,
+                                customCourseStore: store)
+        XCTAssertFalse(reloaded.customCourseEnabled)
+        XCTAssertFalse(reloaded.gradePlanEnabled)
+        state.customCourseEnabled = true
+        XCTAssertEqual(state.mergedCourses.count, 2)
+    }
+
+    @MainActor
     func testSetClassReminderOffPersists() async {
         let made = makeIsolatedState()
         defer {
@@ -443,6 +485,83 @@ final class FeatureBatchTests: XCTestCase {
         XCTAssertLessThanOrEqual(
             NotificationBudget.classCap + NotificationBudget.examCap
                 + NotificationBudget.homeworkCap, 56)
+    }
+
+    func testGlobalSearchNewFeatureEntries() {
+        for (query, dest) in [("自加课", "customcourses"), ("画布", "canvas"),
+                              ("沙盘", "sandbox"), ("修读树", "studytree")] {
+            let hits = GlobalSearch.search(query: query, courses: [],
+                                           grades: [], exams: [])
+            XCTAssertTrue(hits.contains { $0.destination == dest },
+                          "搜索「\(query)」应命中 \(dest)")
+        }
+        // 自加课经合并课表可搜且标注来源。
+        let custom = CustomCourse(name: "瑜伽课", weekday: 3, startPeriod: 9,
+                                  endPeriod: 10).asCourse
+        let hits = GlobalSearch.search(query: "瑜伽", courses: [custom],
+                                       grades: [], exams: [])
+        XCTAssertEqual(hits.first?.kind, "课程")
+        XCTAssertTrue(hits.first?.subtitle.hasPrefix("自加") ?? false)
+    }
+
+    func testWeatherMultiModelMedian() {
+        // 等权中位数：奇数取中间、偶数取中间两数平均、非有限值过滤。
+        XCTAssertEqual(WeatherMultiModel.median([3, 1, 2]), 2)
+        XCTAssertEqual(WeatherMultiModel.median([1, 2, 3, 4]), 2.5)
+        XCTAssertEqual(WeatherMultiModel.median([10, .nan, .infinity, 20]), 15)
+        XCTAssertNil(WeatherMultiModel.median([]))
+        XCTAssertNil(WeatherMultiModel.median([.nan]))
+        // 一致性分级：avgW ≤2 高、≤4 中、否则低（边界含等号）。
+        XCTAssertEqual(WeatherMultiModel.consistency(avgWidth: 2), "高")
+        XCTAssertEqual(WeatherMultiModel.consistency(avgWidth: 4), "中")
+        XCTAssertEqual(WeatherMultiModel.consistency(avgWidth: 4.1), "低")
+    }
+
+    func testWeatherMultiModelSynthesize() {
+        // 四模型逐时：第二时刻一模型缺值不计，其余三模型中位数/区间。
+        let multi = WeatherMultiModel.synthesize(
+            hourlyTimes: ["2026-12-30T13:00", "2026-12-30T14:00"],
+            hourlySeries: [[10, 11], [12, nil], [14, 13], [16, 15]],
+            dailyDates: ["2026-12-30"],
+            dailyMaxSeries: [[20], [22], [24], [26]],
+            dailyMinSeries: [[5], [6], [7], [8]],
+            modelsUsed: WeatherMultiModel.modelNames, modelsFailed: [])
+        XCTAssertEqual(multi.hourly.count, 2)
+        XCTAssertEqual(multi.hourly[0].median, 13)   // (12+14)/2
+        XCTAssertEqual(multi.hourly[0].low, 10)
+        XCTAssertEqual(multi.hourly[0].high, 16)
+        XCTAssertEqual(multi.hourly[0].modelCount, 4)
+        XCTAssertEqual(multi.hourly[1].median, 13)   // 11/13/15 中间值
+        XCTAssertEqual(multi.hourly[1].modelCount, 3)
+        XCTAssertEqual(multi.avgWidth ?? 0, 5, accuracy: 0.001)  // (6+4)/2
+        XCTAssertEqual(multi.consistencyText, "低")
+        XCTAssertEqual(multi.daily.first?.maxMedian, 23)
+        XCTAssertEqual(multi.daily.first?.maxLow, 20)
+        XCTAssertEqual(multi.daily.first?.maxHigh, 26)
+        XCTAssertEqual(multi.daily.first?.minMedian, 6.5)
+        XCTAssertTrue(multi.isSynthesized)
+        XCTAssertNil(multi.degradedNote)
+
+        // 有效模型不足 2 个：逐时不出点、逐日中位数为 nil，如实降级标注。
+        let thin = WeatherMultiModel.synthesize(
+            hourlyTimes: ["2026-12-30T13:00"], hourlySeries: [[10]],
+            dailyDates: ["2026-12-30"], dailyMaxSeries: [[20]],
+            dailyMinSeries: [[5]],
+            modelsUsed: ["ECMWF"], modelsFailed: ["CMA", "GFS", "ICON"])
+        XCTAssertTrue(thin.hourly.isEmpty)
+        XCTAssertNil(thin.daily.first?.maxMedian)
+        XCTAssertFalse(thin.isSynthesized)
+        XCTAssertNotNil(thin.degradedNote)
+
+        // 部分模型缺失但已合成：降级说明点名缺失模型。
+        let partial = WeatherMultiModel.synthesize(
+            hourlyTimes: ["2026-12-30T13:00"],
+            hourlySeries: [[10], [14]],
+            dailyDates: [], dailyMaxSeries: [[], []],
+            dailyMinSeries: [[], []],
+            modelsUsed: ["ECMWF", "GFS"], modelsFailed: ["CMA", "ICON"])
+        XCTAssertEqual(partial.hourly.first?.median, 12)
+        XCTAssertTrue(partial.degradedNote?.contains("CMA") ?? false)
     }
 
     func testElectricityThresholds() {

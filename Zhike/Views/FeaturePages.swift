@@ -422,9 +422,29 @@ struct GlobalSearchView: View {
     @EnvironmentObject var state: AppState
     @State private var query = ""
 
+    /// 功能开关关时对应入口不出现在搜索里（与更多页隐藏口径一致，
+    /// 不留搜得到点进去的假关闭）。
+    private func featureVisible(_ dest: String) -> Bool {
+        switch dest {
+        case "customcourses", "canvas": return state.customCourseEnabled
+        case "sandbox", "studytree": return state.gradePlanEnabled
+        case "weather": return state.weatherEnabled
+        case "electricity": return state.electricityEnabled
+        case "chaoxing": return state.chaoxingEnabled
+        case "notices": return state.noticesEnabled
+        default: return true
+        }
+    }
+
+    private var visibleFeatureEntries: [(title: String, subtitle: String, dest: String)] {
+        GlobalSearch.featureEntries.filter { featureVisible($0.dest) }
+    }
+
     private var hits: [SearchHit] {
-        GlobalSearch.search(query: query, courses: state.courses,
+        // 课程按合并课表搜（自加课可搜，开关关时合并结果自动不含自加课）。
+        GlobalSearch.search(query: query, courses: state.mergedCourses,
                             grades: state.grades, exams: state.exams)
+            .filter { featureVisible($0.destination) }
     }
 
     private var trimmedQuery: String {
@@ -446,7 +466,7 @@ struct GlobalSearchView: View {
 
             if trimmedQuery.isEmpty {
                 Section("功能入口") {
-                    ForEach(GlobalSearch.featureEntries, id: \.title) { entry in
+                    ForEach(visibleFeatureEntries, id: \.title) { entry in
                         resultRow(kind: "功能", title: entry.title,
                                   subtitle: entry.subtitle, destination: entry.dest)
                     }
@@ -904,12 +924,15 @@ struct SemesterReportView: View {
 
 // MARK: - 天气
 
-/// 当前 / 逐小时横滚 / 近 7 日。数据源 Open-Meteo 单源如实标注，
-/// 不冒充多模型合成；无数据或失败时如实呈现 message。
+/// 当前 / 逐小时横滚 / 近 7 日 / 多模型合成（§8.2：ECMWF/CMA/GFS/ICON
+/// 等权中位数+区间+一致性，只合成温度，当前值为主源）。
+/// 开关落盘键与 WeatherMultiModel.defaultsKey 一致，默认开，切换即刷新；
+/// 单模型缺失/全失败/开关关均如实标注降级，不冒充已合成。
 struct WeatherView: View {
     let snapshot: WeatherSnapshot?
     let message: String?
     let onRefresh: () async -> Void
+    @AppStorage("zk.weatherMultiModel") private var multiModelEnabled = true
 
     var body: some View {
         List {
@@ -989,6 +1012,8 @@ struct WeatherView: View {
                 }
             }
 
+            multiModelSection(snapshot)
+
             Section {
                 Button {
                     Task { await onRefresh() }
@@ -996,7 +1021,7 @@ struct WeatherView: View {
                     Label("刷新天气", systemImage: "arrow.clockwise")
                 }
             } footer: {
-                Text("数据来源：Open-Meteo（单源，未做多模型合成）；更新于时间以卡片标注为准。")
+                Text("数据来源：\(sourceText(snapshot))；更新于时间以卡片标注为准。")
             }
         }
         .fpListStyle()
@@ -1037,12 +1062,119 @@ struct WeatherView: View {
             FPInfoRow(label: "风速",
                       value: "\(FPFormat.number(snapshot.windSpeed)) km/h")
             FPInfoRow(label: "更新于", value: ZKFormat.dateTime(snapshot.updatedAt))
-            FPInfoRow(label: "数据来源", value: "Open-Meteo")
+            FPInfoRow(label: "数据来源", value: sourceText(snapshot))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
         .fpGlassCard()
         .accessibilityElement(children: .contain)
+    }
+
+    /// 来源如实标注：已合成写明参与模型与「仅温度、当前值主源」，
+    /// 降级/开关关/旧缓存分别写明，不冒充多模型合成。
+    private func sourceText(_ snapshot: WeatherSnapshot?) -> String {
+        guard multiModelEnabled, let multi = snapshot?.multiModel,
+              multi.enabled else {
+            return "Open-Meteo（单源）"
+        }
+        if multi.isSynthesized {
+            return "Open-Meteo 主源 + \(multi.modelsUsed.joined(separator: "/")) "
+                + "等权中位数（仅温度，当前值为主源）"
+        }
+        return "Open-Meteo（单源，多模型未合成）"
+    }
+
+    /// 多模型合成段：开关 + 一致性/平均区间宽度 + 参与/缺失模型 +
+    /// 逐时中位数与区间横滚 + 逐日最高中位数/区间与最低中位数。
+    @ViewBuilder
+    private func multiModelSection(_ snapshot: WeatherSnapshot?) -> some View {
+        Section("多模型合成") {
+            Toggle("多模型温度合成", isOn: $multiModelEnabled)
+                .tint(ZK.primary)
+                .onChange(of: multiModelEnabled) { _, _ in
+                    Task { await onRefresh() }
+                }
+            if !multiModelEnabled {
+                Text("已关闭：只显示 Open-Meteo 单源数据。")
+                    .font(.subheadline)
+                    .foregroundStyle(ZK.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if let multi = snapshot?.multiModel, multi.enabled {
+                if let note = multi.degradedNote {
+                    FPBanner(icon: "exclamationmark.triangle.fill", text: note)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets())
+                }
+                if multi.isSynthesized {
+                    FPInfoRow(label: "参与模型",
+                              value: multi.modelsUsed.joined(separator: "、"))
+                    if !multi.modelsFailed.isEmpty {
+                        FPInfoRow(label: "缺失模型",
+                                  value: multi.modelsFailed.joined(separator: "、"))
+                    }
+                    if let avgWidth = multi.avgWidth,
+                       let consistency = multi.consistencyText {
+                        FPInfoRow(
+                            label: "模型一致性",
+                            value: "\(consistency)（平均区间宽度 "
+                                + "\(FPFormat.number(avgWidth))°）")
+                    }
+                    if !multi.hourly.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: ZK.spacing) {
+                                ForEach(multi.hourly) { hour in
+                                    VStack(spacing: 6) {
+                                        Text(hourLabel(hour.time))
+                                            .font(.caption)
+                                            .foregroundStyle(ZK.textSecondary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                        Text("\(FPFormat.number(hour.median, digits: 0))°")
+                                            .font(.subheadline.bold())
+                                            .foregroundStyle(ZK.textPrimary)
+                                        Text("\(FPFormat.number(hour.low, digits: 0))–\(FPFormat.number(hour.high, digits: 0))°")
+                                            .font(.caption2)
+                                            .foregroundStyle(ZK.textSecondary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    .padding(.vertical, 10)
+                                    .padding(.horizontal, 12)
+                                    .background(ZK.cardElevated,
+                                                in: RoundedRectangle(cornerRadius: ZK.radiusSmall, style: .continuous))
+                                    .accessibilityElement(children: .combine)
+                                    .accessibilityLabel("\(hourLabel(hour.time)) 合成中位数 \(FPFormat.number(hour.median, digits: 0)) 度，模型区间 \(FPFormat.number(hour.low, digits: 0)) 到 \(FPFormat.number(hour.high, digits: 0)) 度，\(hour.modelCount) 个模型")
+                                }
+                            }
+                            .padding(.vertical, 4)
+                        }
+                    }
+                    ForEach(multi.daily) { day in
+                        if let maxMedian = day.maxMedian {
+                            FPInfoRow(
+                                label: dayLabel(day.date),
+                                value: multiDayText(day, maxMedian: maxMedian))
+                        }
+                    }
+                }
+            } else {
+                Text("暂无多模型合成数据，刷新天气后按 ECMWF/CMA/GFS/ICON 等权中位数合成温度。")
+                    .font(.subheadline)
+                    .foregroundStyle(ZK.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    /// 逐日合成文案：最高中位数（区间）· 最低中位数（§8.2 最低不给区间）。
+    private func multiDayText(_ day: WeatherSnapshot.MultiModel.DayPoint,
+                              maxMedian: Double) -> String {
+        var text = "最高 \(FPFormat.number(maxMedian, digits: 0))°"
+        if let low = day.maxLow, let high = day.maxHigh {
+            text += "（\(FPFormat.number(low, digits: 0))–\(FPFormat.number(high, digits: 0))°）"
+        }
+        if let minMedian = day.minMedian {
+            text += " · 最低 \(FPFormat.number(minMedian, digits: 0))°"
+        }
+        return text
     }
 
     @ViewBuilder

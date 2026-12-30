@@ -20,7 +20,10 @@ enum CampusServiceError: LocalizedError {
     }
 }
 
-// MARK: - 天气（Open-Meteo 免费源，单源如实标注，不冒充多模型合成）
+// MARK: - 天气（Open-Meteo 主源 + ECMWF/CMA/GFS/ICON 多模型温度合成）
+// 口径同安卓设计文档 §8.2：合成只作用于温度、等权中位数+区间、
+// 当前值恒用主源 current；多模型与主源并行请求，失败不阻塞主源，
+// 单模型缺失降级并在 snapshot.multiModel 里如实标注。
 
 enum WeatherService {
     private struct Response: Decodable {
@@ -73,10 +76,154 @@ enum WeatherService {
         var daily: Daily
     }
 
+    /// 多模型原始序列（按模型下标对齐 WeatherMultiModel.modelIDs；
+    /// 某模型列缺失/全 null 时对应序列为空，合成时计入 modelsFailed）。
+    private struct MultiRaw {
+        var hourlyTimes: [String] = []
+        var hourlySeries: [[Double?]] = []
+        var dailyDates: [String] = []
+        var dailyMaxSeries: [[Double?]] = []
+        var dailyMinSeries: [[Double?]] = []
+    }
+
+    /// 多模型响应：2+ 模型时每列带模型后缀（temperature_2m_ecmwf_ifs025
+    /// 等），值可为 null（模型时效外），故动态键解码、逐列容错。
+    private struct MultiResponse: Decodable {
+        var raw = MultiRaw()
+
+        private struct DynamicKey: CodingKey {
+            var stringValue: String
+            var intValue: Int? { nil }
+            init(_ string: String) { stringValue = string }
+            init?(stringValue: String) { self.stringValue = stringValue }
+            init?(intValue: Int) { return nil }
+        }
+
+        init(from decoder: Decoder) throws {
+            let root = try decoder.container(keyedBy: DynamicKey.self)
+            if let hourly = try? root.nestedContainer(
+                keyedBy: DynamicKey.self, forKey: DynamicKey("hourly")) {
+                raw.hourlyTimes = (try? hourly.decode(
+                    [String].self, forKey: DynamicKey("time"))) ?? []
+                raw.hourlySeries = WeatherMultiModel.modelIDs.map { modelID in
+                    (try? hourly.decode(
+                        [Double?].self,
+                        forKey: DynamicKey("temperature_2m_\(modelID)"))) ?? []
+                }
+            }
+            if let daily = try? root.nestedContainer(
+                keyedBy: DynamicKey.self, forKey: DynamicKey("daily")) {
+                raw.dailyDates = (try? daily.decode(
+                    [String].self, forKey: DynamicKey("time"))) ?? []
+                raw.dailyMaxSeries = WeatherMultiModel.modelIDs.map { modelID in
+                    (try? daily.decode(
+                        [Double?].self,
+                        forKey: DynamicKey("temperature_2m_max_\(modelID)"))) ?? []
+                }
+                raw.dailyMinSeries = WeatherMultiModel.modelIDs.map { modelID in
+                    (try? daily.decode(
+                        [Double?].self,
+                        forKey: DynamicKey("temperature_2m_min_\(modelID)"))) ?? []
+                }
+            }
+        }
+    }
+
+    /// 拉取四模型温度序列（只请求温度字段，§8.2 合成不用降水）。
+    /// 任何失败都返回空序列而非抛错：多模型失败只降级标注，
+    /// 绝不阻塞主源上屏。
+    private static func fetchMultiRaw(latitude: Double,
+                                      longitude: Double) async -> MultiRaw {
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "api.open-meteo.com"
+        components.path = "/v1/forecast"
+        components.queryItems = [
+            URLQueryItem(name: "latitude", value: String(latitude)),
+            URLQueryItem(name: "longitude", value: String(longitude)),
+            URLQueryItem(name: "hourly", value: "temperature_2m"),
+            URLQueryItem(name: "daily",
+                         value: "temperature_2m_max,temperature_2m_min"),
+            URLQueryItem(name: "models",
+                         value: WeatherMultiModel.modelIDs.joined(separator: ",")),
+            URLQueryItem(name: "forecast_days", value: "7"),
+            URLQueryItem(name: "timezone", value: "Asia/Shanghai")
+        ]
+        guard let url = components.url else { return MultiRaw() }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 15
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse,
+              (200..<300).contains(http.statusCode),
+              let decoded = try? JSONDecoder().decode(MultiResponse.self, from: data)
+        else { return MultiRaw() }
+        return decoded.raw
+    }
+
+    /// 开关关时不发多模型请求，返回 nil 供上层记录 enabled=false。
+    private static func fetchMultiRawIfEnabled(
+        enabled: Bool, latitude: Double, longitude: Double) async -> MultiRaw? {
+        guard enabled else { return nil }
+        return await fetchMultiRaw(latitude: latitude, longitude: longitude)
+    }
+
+    /// 把多模型原始序列按时间串对齐到主源窗口（逐时 24 点/逐日 7 天）后
+    /// 合成；某模型在窗口内逐时与逐日均无有效值即计入 modelsFailed，
+    /// 其序列不参与中位数（缺值模型不计，§8.2）。
+    private static func synthesizeMulti(
+        raw: MultiRaw, hourlyTimes: [String],
+        dailyDates: [String]) -> WeatherSnapshot.MultiModel {
+        func aligned(_ series: [Double?], sourceTimes: [String],
+                     targetTimes: [String]) -> [Double?] {
+            var byTime: [String: Double?] = [:]
+            for (index, time) in sourceTimes.enumerated() where index < series.count {
+                byTime[time] = series[index]
+            }
+            return targetTimes.map { byTime[$0] ?? nil }
+        }
+        var used: [String] = []
+        var failed: [String] = []
+        var hourlySeries: [[Double?]] = []
+        var dailyMaxSeries: [[Double?]] = []
+        var dailyMinSeries: [[Double?]] = []
+        for (index, name) in WeatherMultiModel.modelNames.enumerated() {
+            let hourly = aligned(
+                index < raw.hourlySeries.count ? raw.hourlySeries[index] : [],
+                sourceTimes: raw.hourlyTimes, targetTimes: hourlyTimes)
+            let dailyMax = aligned(
+                index < raw.dailyMaxSeries.count ? raw.dailyMaxSeries[index] : [],
+                sourceTimes: raw.dailyDates, targetTimes: dailyDates)
+            let dailyMin = aligned(
+                index < raw.dailyMinSeries.count ? raw.dailyMinSeries[index] : [],
+                sourceTimes: raw.dailyDates, targetTimes: dailyDates)
+            let hasValue = (hourly + dailyMax + dailyMin).contains {
+                $0?.isFinite ?? false
+            }
+            if hasValue {
+                used.append(name)
+                hourlySeries.append(hourly)
+                dailyMaxSeries.append(dailyMax)
+                dailyMinSeries.append(dailyMin)
+            } else {
+                failed.append(name)
+            }
+        }
+        return WeatherMultiModel.synthesize(
+            hourlyTimes: hourlyTimes, hourlySeries: hourlySeries,
+            dailyDates: dailyDates, dailyMaxSeries: dailyMaxSeries,
+            dailyMinSeries: dailyMinSeries,
+            modelsUsed: used, modelsFailed: failed)
+    }
+
     /// 拉取当前天气 + 未来 24 小时逐小时 + 7 日预报（Asia/Shanghai）。
-    /// 任何一步失败都抛带中文说明的错误，不返回假数据。
+    /// 主源任何一步失败都抛带中文说明的错误，不返回假数据；
+    /// 多模型（开关开时）与主源并行请求，失败只降级标注不抛错。
     static func fetch(latitude: Double, longitude: Double,
-                      placeName: String) async throws -> WeatherSnapshot {
+                      placeName: String,
+                      multiModelEnabled: Bool = WeatherMultiModel.isEnabled)
+        async throws -> WeatherSnapshot {
+        async let multiRaw = fetchMultiRawIfEnabled(
+            enabled: multiModelEnabled, latitude: latitude, longitude: longitude)
         var components = URLComponents()
         components.scheme = "https"
         components.host = "api.open-meteo.com"
@@ -151,6 +298,19 @@ enum WeatherService {
             throw CampusServiceError.weather("天气数据不完整（缺逐日预报），请稍后重试")
         }
 
+        // 多模型合成（开关关时如实记录 enabled=false，不发请求）；
+        // 当前温度等 current 值恒为主源，不被中位数替换（§8.2）。
+        let multiModel: WeatherSnapshot.MultiModel
+        if let raw = await multiRaw {
+            multiModel = synthesizeMulti(
+                raw: raw, hourlyTimes: hourly.map(\.time),
+                dailyDates: daily.map(\.date))
+        } else {
+            multiModel = WeatherSnapshot.MultiModel(
+                enabled: false, modelsUsed: [], modelsFailed: [],
+                hourly: [], daily: [], avgWidth: nil)
+        }
+
         return WeatherSnapshot(
             temperature: decoded.current.temperature,
             feelsLike: decoded.current.apparentTemperature,
@@ -162,7 +322,8 @@ enum WeatherService {
             hourly: hourly,
             daily: daily,
             placeName: placeName,
-            updatedAt: Date())
+            updatedAt: Date(),
+            multiModel: multiModel)
     }
 }
 

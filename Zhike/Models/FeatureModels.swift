@@ -171,7 +171,11 @@ enum GlobalSearch {
         ("个人信息", "学籍信息与自测", "profile"), ("学期报告", "汇总可复制", "report"),
         ("天气", "定位天气与近7日", "weather"), ("照明电费", "只读余额跳官方", "electricity"),
         ("空调电费", "只读度数跳官方", "electricity"), ("乐校通", "扫码跳官方", "lexiaotong"),
-        ("学习通", "作业/通知只读与手动签到", "chaoxing"), ("设置", "六分类开关", "settings")
+        ("学习通", "作业/通知只读与手动签到", "chaoxing"), ("设置", "六分类开关", "settings"),
+        ("自加课", "本地自加课合并课表", "customcourses"),
+        ("画布排课", "整周网格点选拖选节次", "canvas"),
+        ("成绩预测沙盘", "假设分数试算 GPA 与目标", "sandbox"),
+        ("培养修读树", "分类已通过在修与学分缺口", "studytree")
     ]
 
     /// 子串命中，或简称子序列命中（如“高数”→“高等数学”、“线代”→“线性代数”）。
@@ -192,8 +196,10 @@ enum GlobalSearch {
         guard !q.isEmpty else { return [] }
         var hits: [SearchHit] = []
         for c in courses where matches(c.name + c.teacher + c.room, query: q) {
+            // 合并课表口径传入：自加课可搜且标注来源，点按进课表看合并显示。
+            let source = CustomCourse.isCustomID(c.id) ? "自加 · " : ""
             hits.append(SearchHit(id: "c-\(c.id)", kind: "课程", title: c.name,
-                                  subtitle: "周\(c.weekday) 第\(c.startPeriod)-\(c.endPeriod)节 \(c.room) \(c.teacher)",
+                                  subtitle: "\(source)周\(c.weekday) 第\(c.startPeriod)-\(c.endPeriod)节 \(c.room) \(c.teacher)",
                                   destination: "schedule"))
         }
         for g in grades where matches(g.courseName, query: q) {
@@ -215,7 +221,9 @@ enum GlobalSearch {
     }
 }
 
-/// 天气（Open-Meteo 免费源；安卓多模型中位数口径，iOS 单源如实标注来源）。
+/// 天气（Open-Meteo 免费源主源 + 多模型温度合成，安卓设计文档 §8.2 口径）。
+/// 当前温度/体感/湿度/风速/天气码恒为主源 current 值，不被中位数替换；
+/// 合成只作用于温度（逐时 + 逐日最高/最低），等权中位数 + 模型区间。
 struct WeatherSnapshot: Codable, Equatable {
     var temperature: Double
     var feelsLike: Double
@@ -228,6 +236,9 @@ struct WeatherSnapshot: Codable, Equatable {
     var daily: [DayPoint]
     var placeName: String
     var updatedAt: Date
+    /// 多模型合成结果；旧缓存无此字段时为 nil（可选字段保旧缓存可解码），
+    /// UI 须如实标注「刷新后合成」，不得冒充已合成。
+    var multiModel: MultiModel? = nil
     struct HourPoint: Codable, Equatable, Identifiable {
         var id: String { time }
         var time: String
@@ -241,7 +252,145 @@ struct WeatherSnapshot: Codable, Equatable {
         var minTemp: Double
         var weatherCode: Int
     }
+    /// 多模型合成（§8.2）：enabled 为本次拉取时开关状态；
+    /// modelsUsed/modelsFailed 为实际参与/缺失的模型显示名，单模型
+    /// 失败降级如实标注，绝不把缺失模型算进中位数。
+    struct MultiModel: Codable, Equatable {
+        var enabled: Bool
+        var modelsUsed: [String]
+        var modelsFailed: [String]
+        var hourly: [HourPoint]
+        var daily: [DayPoint]
+        /// 逐时区间宽度 hi-lo 的平均（§8.2 avgW）；无逐时合成点时 nil。
+        var avgWidth: Double?
+        struct HourPoint: Codable, Equatable, Identifiable {
+            var id: String { time }
+            var time: String
+            var median: Double
+            var low: Double
+            var high: Double
+            var modelCount: Int
+        }
+        struct DayPoint: Codable, Equatable, Identifiable {
+            var id: String { date }
+            var date: String
+            /// 最高温中位数与区间（hiMed/hiLo/hiHi）；有效模型 <2 时 nil。
+            var maxMedian: Double?
+            var maxLow: Double?
+            var maxHigh: Double?
+            /// 最低温只给中位数不给区间（§8.2 loMed）；有效模型 <2 时 nil。
+            var minMedian: Double?
+            var modelCount: Int
+        }
+        /// 是否真产出了合成值（开关开但全模型失败时为 false，降级单源）。
+        var isSynthesized: Bool {
+            !hourly.isEmpty || daily.contains { $0.maxMedian != nil }
+        }
+        /// 一致性（§8.2）：avgW ≤2℃ 高、≤4℃ 中、否则低。
+        var consistencyText: String? {
+            avgWidth.map { WeatherMultiModel.consistency(avgWidth: $0) }
+        }
+        /// 降级说明：开关关 / 部分模型缺失 / 全失败 / 模型不足未合成，
+        /// 逐种如实标注；全模型齐全且已合成时 nil。
+        var degradedNote: String? {
+            if !enabled { return "多模型合成已关闭，当前为 Open-Meteo 单源数据。" }
+            if modelsUsed.isEmpty {
+                return "多模型数据获取失败，已降级为 Open-Meteo 单源（当前值与预报均为主源）。"
+            }
+            if !isSynthesized {
+                return "有效模型不足 2 个（\(modelsUsed.joined(separator: "、"))），未做中位数合成，已降级为单源展示。"
+            }
+            if !modelsFailed.isEmpty {
+                return "\(modelsFailed.joined(separator: "、")) 数据缺失，已用其余 \(modelsUsed.count) 个模型合成。"
+            }
+            return nil
+        }
+    }
     var conditionText: String { WeatherText.text(code: weatherCode) }
+}
+
+/// 多模型合成纯计算（安卓 §8.2 wxMedian 口径，只依赖 Foundation 可单测）：
+/// ECMWF/CMA/GFS/ICON 等权中位数、只合成温度、缺值模型不计、不自创权重。
+enum WeatherMultiModel {
+    /// 开关落盘键（天气页 Toggle 与 WeatherService 共用，默认开）。
+    static let defaultsKey = "zk.weatherMultiModel"
+    static var isEnabled: Bool {
+        UserDefaults.standard.object(forKey: defaultsKey) as? Bool ?? true
+    }
+    /// Open-Meteo models 参数与显示名（一一对应，顺序同安卓 §8.2）。
+    static let modelIDs = ["ecmwf_ifs025", "cma_grapes_global",
+                           "ncep_gfs_seamless", "dwd_icon_seamless"]
+    static let modelNames = ["ECMWF", "CMA", "GFS", "ICON"]
+
+    /// 等权中位数：过滤非有限值后排序，奇数取中间、偶数取中间两数平均；
+    /// 无有效值返回 nil。
+    static func median(_ values: [Double]) -> Double? {
+        let sorted = values.filter { $0.isFinite }.sorted()
+        guard !sorted.isEmpty else { return nil }
+        let mid = sorted.count / 2
+        if sorted.count % 2 == 1 { return sorted[mid] }
+        return (sorted[mid - 1] + sorted[mid]) / 2
+    }
+
+    /// 一致性分级（§8.2）：avgW ≤2℃ 高、≤4℃ 中、否则低。
+    static func consistency(avgWidth: Double) -> String {
+        if avgWidth <= 2 { return "高" }
+        if avgWidth <= 4 { return "中" }
+        return "低"
+    }
+
+    /// 合成：series 与 times/dates 按下标对齐（调用方已按时间串对齐主源
+    /// 窗口），每条 series 为一个模型的温度序列（nil 为该时刻缺值）。
+    /// 逐时需 ≥2 条有效序列才产出（§8.2 tempSeries<2 返回 null），
+    /// 且每时刻有效模型 ≥2 才出点；逐日最高给中位数+区间、最低只给
+    /// 中位数。modelsUsed/modelsFailed 由调用方按实际取数结果传入。
+    static func synthesize(
+        hourlyTimes: [String], hourlySeries: [[Double?]],
+        dailyDates: [String], dailyMaxSeries: [[Double?]],
+        dailyMinSeries: [[Double?]],
+        modelsUsed: [String], modelsFailed: [String]
+    ) -> WeatherSnapshot.MultiModel {
+        var hourly: [WeatherSnapshot.MultiModel.HourPoint] = []
+        if hourlySeries.count >= 2 {
+            for index in hourlyTimes.indices {
+                let values = hourlySeries.compactMap { series -> Double? in
+                    guard index < series.count, let value = series[index],
+                          value.isFinite else { return nil }
+                    return value
+                }
+                guard values.count >= 2, let med = median(values),
+                      let lo = values.min(), let hi = values.max() else { continue }
+                hourly.append(WeatherSnapshot.MultiModel.HourPoint(
+                    time: hourlyTimes[index], median: med, low: lo, high: hi,
+                    modelCount: values.count))
+            }
+        }
+        var daily: [WeatherSnapshot.MultiModel.DayPoint] = []
+        for index in dailyDates.indices {
+            let maxValues = dailyMaxSeries.compactMap { series -> Double? in
+                guard index < series.count, let value = series[index],
+                      value.isFinite else { return nil }
+                return value
+            }
+            let minValues = dailyMinSeries.compactMap { series -> Double? in
+                guard index < series.count, let value = series[index],
+                      value.isFinite else { return nil }
+                return value
+            }
+            daily.append(WeatherSnapshot.MultiModel.DayPoint(
+                date: dailyDates[index],
+                maxMedian: maxValues.count >= 2 ? median(maxValues) : nil,
+                maxLow: maxValues.count >= 2 ? maxValues.min() : nil,
+                maxHigh: maxValues.count >= 2 ? maxValues.max() : nil,
+                minMedian: minValues.count >= 2 ? median(minValues) : nil,
+                modelCount: maxValues.count))
+        }
+        let avgWidth: Double? = hourly.isEmpty ? nil
+            : hourly.reduce(0) { $0 + ($1.high - $1.low) } / Double(hourly.count)
+        return WeatherSnapshot.MultiModel(
+            enabled: true, modelsUsed: modelsUsed, modelsFailed: modelsFailed,
+            hourly: hourly, daily: daily, avgWidth: avgWidth)
+    }
 }
 
 enum WeatherText {

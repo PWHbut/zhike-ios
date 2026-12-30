@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import SwiftUI
 import UserNotifications
@@ -38,7 +39,7 @@ final class AppState: ObservableObject {
             defaults.set(liveActivity, forKey: Keys.liveActivity)
             if liveActivity {
                 // 未登录不挂灵动岛（S2：未登录不渲染缓存，锁屏同理）。
-                if isLoggedIn { Task { await LiveActivityManager.startOrUpdate(courses: courses) } }
+                if isLoggedIn { Task { await LiveActivityManager.startOrUpdate(courses: mergedCourses) } }
             } else {
                 Task { await LiveActivityManager.endAll() }
             }
@@ -131,6 +132,42 @@ final class AppState: ObservableObject {
     @Published var changeReminder: Bool = true {
         didSet { defaults.set(changeReminder, forKey: Keys.changeReminder) }
     }
+    /// 自加课/画布排课开关（默认开）：关则更多入口隐藏、合并课表只回教务课，
+    /// 概览今日/上课提醒/小组件/灵动岛随即按教务课重排；自加课数据保留不删，
+    /// 重新开启即恢复合并显示。
+    @Published var customCourseEnabled: Bool = true {
+        didSet {
+            defaults.set(customCourseEnabled, forKey: Keys.customCourseEnabled)
+            syncMergedSurfaces()
+        }
+    }
+    /// 成绩预测沙盘/培养修读树开关（默认开）：关则更多入口与搜索入口隐藏，
+    /// 本地情景数据保留不删。
+    @Published var gradePlanEnabled: Bool = true {
+        didSet { defaults.set(gradePlanEnabled, forKey: Keys.gradePlanEnabled) }
+    }
+
+    /// 自加课本地存储（与教务缓存分开存，退出登录/教务刷新不清）。
+    /// AppState 持有并订阅其变化：自加课增删改后转发 objectWillChange
+    /// 让概览/课表重渲染，并同步小组件/提醒/灵动岛（见 observeCustomCourses）。
+    let customCourseStore: CustomCourseStore
+    private var customCourseCancellable: AnyCancellable?
+
+    /// 合并课表：教务课 + 自加课（开关关时只回教务课）。
+    /// 课表网格、概览今日、上课提醒、小组件写入、灵动岛、全局搜索统一消费，
+    /// 自加课靠 custom- 前缀 id 区分来源。学分/培养/沙盘基线仍用教务课
+    /// （courses），自加课不计学分、不冒充在修课程。
+    var mergedCourses: [Course] {
+        CustomCourseSchedule.mergedCourses(academic: courses,
+                                           custom: customCourseStore.courses,
+                                           enabled: customCourseEnabled)
+    }
+
+    /// 合并课表里互相冲突的课程 id（课表/概览冲突角标口径，开关关时
+    /// 只剩教务课内部冲突，照常如实标注）。
+    var conflictingCourseIDs: Set<String> {
+        CustomCourseSchedule.conflictingCourseIDs(in: mergedCourses)
+    }
 
     /// 通知中心：教务通知 + 变动留档（本地持久化，未读数供铃铛角标）。
     @Published var notices: [AcademicNotice] = []
@@ -165,6 +202,8 @@ final class AppState: ObservableObject {
         static let noticesEnabled = "zk.noticesEnabled"
         static let homeworkReminder = "zk.homeworkReminder"
         static let changeReminder = "zk.changeReminder"
+        static let customCourseEnabled = "zk.customCourseEnabled"
+        static let gradePlanEnabled = "zk.gradePlanEnabled"
         static let notices = "zk.notices.v1"
         static let chaoxingItems = "zk.chaoxingItems.v1"
         static let weatherCache = "zk.weather.v1"
@@ -195,7 +234,8 @@ final class AppState: ObservableObject {
     init(service: AcademicService = LiveAcademicService(),
          defaults: UserDefaults = .standard,
          keychainService: String = "com.zhike.app.credentials",
-         screenshotPage: ScreenshotPage? = ScreenshotPage.current) {
+         screenshotPage: ScreenshotPage? = ScreenshotPage.current,
+         customCourseStore: CustomCourseStore? = nil) {
         self.screenshotPage = screenshotPage
         if screenshotPage != nil {
             // 截图模式：演示服务 + 独立存储域（先清空），与真实数据完全隔离。
@@ -204,6 +244,9 @@ final class AppState: ObservableObject {
             suite.removePersistentDomain(forName: "com.zhike.app.screenshots")
             self.defaults = suite
             self.keychainService = "com.zhike.app.screenshots.credentials"
+            // 截图模式自加课也走隔离存储域，不读真实自加课污染演示截图。
+            self.customCourseStore = customCourseStore
+                ?? CustomCourseStore(defaults: suite)
             biometricLogin = true
             classReminder = false
             liveActivity = false
@@ -218,13 +261,16 @@ final class AppState: ObservableObject {
             weatherEnabled = true; electricityEnabled = true
             chaoxingEnabled = true; noticesEnabled = true
             homeworkReminder = true; changeReminder = true
+            customCourseEnabled = true; gradePlanEnabled = true
             pendingCache = nil
             username = screenshotPage == .login ? "" : "演示账号"
+            observeCustomCourses()
             return
         }
         self.service = service
         self.defaults = defaults
         self.keychainService = keychainService
+        self.customCourseStore = customCourseStore ?? CustomCourseStore.shared
 
         // 读回设置（init 内赋值不触发 didSet，不会误写/误排程）。
         // 上课提醒默认关：开启须经 setClassReminder 请求通知权限，避免"开关开着却没权限"的假开启。
@@ -247,6 +293,8 @@ final class AppState: ObservableObject {
         noticesEnabled = defaults.object(forKey: Keys.noticesEnabled) as? Bool ?? true
         homeworkReminder = defaults.object(forKey: Keys.homeworkReminder) as? Bool ?? true
         changeReminder = defaults.object(forKey: Keys.changeReminder) as? Bool ?? true
+        customCourseEnabled = defaults.object(forKey: Keys.customCourseEnabled) as? Bool ?? true
+        gradePlanEnabled = defaults.object(forKey: Keys.gradePlanEnabled) as? Bool ?? true
         // 通知/学习通/天气本地缓存先扣住不发布（同 S2：未登录不渲染），
         // 登录成功后在 refreshNotices 等入口恢复；此处仅解码校验不赋值。
         _ = Self.decode([AcademicNotice].self, defaults: defaults, key: Keys.notices)
@@ -258,6 +306,45 @@ final class AppState: ObservableObject {
             username = saved.username
             hasSavedCredentials = true
         }
+        observeCustomCourses()
+    }
+
+    /// 订阅自加课变化：转发 objectWillChange 让读 mergedCourses 的页面
+    /// （概览/课表/更多）即时重渲染；已登录时同步小组件写入、上课提醒
+    /// 重排与灵动岛，派生面全跟随不只当前页。未登录/截图模式只转发
+    /// 渲染通知，不写小组件、不排提醒（未登录不外显本地数据）。
+    private func observeCustomCourses() {
+        customCourseCancellable = customCourseStore.$courses
+            .dropFirst()
+            .sink { [weak self] custom in
+                // sink 回调非隔离，跳回主线程再碰 AppState 状态。
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.objectWillChange.send()
+                    guard self.isLoggedIn, self.screenshotPage == nil else { return }
+                    // $courses 在存储更新前发出新值，合并须用回调参数而非
+                    // 回读 store，否则小组件会写进上一版自加课。
+                    let merged = CustomCourseSchedule.mergedCourses(
+                        academic: self.courses, custom: custom,
+                        enabled: self.customCourseEnabled)
+                    self.shareToWidget(coursesOverride: merged)
+                    if self.liveActivity {
+                        Task { await LiveActivityManager.startOrUpdate(courses: merged) }
+                    }
+                    Task { await self.rescheduleClassReminders() }
+                }
+            }
+    }
+
+    /// 自加课开关切换后同步派生面（小组件/提醒/灵动岛按新合并口径）。
+    /// 未登录/截图模式不外显；init 内赋值不触发 didSet，不会误同步。
+    private func syncMergedSurfaces() {
+        guard isLoggedIn, screenshotPage == nil else { return }
+        shareToWidget()
+        if liveActivity {
+            Task { await LiveActivityManager.startOrUpdate(courses: mergedCourses) }
+        }
+        Task { await rescheduleClassReminders() }
     }
 
     /// 截图模式注入演示数据（登录页除外，保持未登录态）。
@@ -459,7 +546,7 @@ final class AppState: ObservableObject {
                 shareToWidget()
                 // 灵动岛开关关则不挂（S1），与回前台路径同一口径。
                 if liveActivity {
-                    Task { await LiveActivityManager.startOrUpdate(courses: courses) }
+                    Task { await LiveActivityManager.startOrUpdate(courses: mergedCourses) }
                 }
                 await rescheduleClassReminders()
                 // 考试提醒随刷新重排（内部自查授权，未授权不排不假装）。
@@ -645,7 +732,7 @@ final class AppState: ObservableObject {
         let status = await NotificationManager.authorizationStatus()
         guard generation == reminderGeneration, classReminder, isLoggedIn,
               NotificationManager.isAuthorized(status) else { return }
-        for item in CourseSchedule.upcomingStarts(courses: courses, from: Date(), days: 7)
+        for item in CourseSchedule.upcomingStarts(courses: mergedCourses, from: Date(), days: 7)
             .prefix(NotificationBudget.classCap) {
             await NotificationManager.scheduleClassReminder(course: item.course, start: item.start,
                                                       minutesBefore: reminderMinutes)
@@ -702,10 +789,11 @@ final class AppState: ObservableObject {
 
     // MARK: - Widget 共享
 
-    /// 把课程写进 App Group，供 WidgetKit 小组件读取。
-    private func shareToWidget() {
+    /// 把合并课表（教务+自加）写进 App Group，供 WidgetKit 小组件读取；
+    /// 小组件只读 [Course] 形态，自加课随合并结果自然进入五种组件。
+    private func shareToWidget(coursesOverride: [Course]? = nil) {
         guard let shared = UserDefaults(suiteName: Keys.widgetSuite),
-              let data = try? JSONEncoder().encode(courses) else {
+              let data = try? JSONEncoder().encode(coursesOverride ?? mergedCourses) else {
             widgetShareOK = false
             return
         }
@@ -897,8 +985,10 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// 今日课程（合并口径：含自加课，开关关时只剩教务课），概览 KPI/
+    /// 下一节/今日列表统一消费。
     var todayCourses: [Course] {
-        return courses.filter { CourseSchedule.isActive($0, on: Date()) }.sorted { $0.startPeriod < $1.startPeriod }
+        return mergedCourses.filter { CourseSchedule.isActive($0, on: Date()) }.sorted { $0.startPeriod < $1.startPeriod }
     }
 
     /// 学分加权平均分。
