@@ -44,8 +44,18 @@ struct ContentView: View {
         _showLogin = State(initialValue: page == .login)
     }
     @State private var showNotifications = false
+    /// 检查到的新版本（非 nil 时弹窗引导去 SideStore/AltStore 更新）。
+    @State private var availableUpdate: AvailableUpdate?
+    /// 更新相关操作反馈（复制成功/打开失败），单独弹窗如实告知。
+    @State private var updateNotice: String?
+    /// 更新检查防重入（启动与回前台可能并发触发）。
+    @State private var updateCheckInFlight = false
     @State private var notificationStatus: UNAuthorizationStatus = .notDetermined
     @State private var refreshTapCount = 0
+    /// 底栏内宽（量测后药丸按格宽定位/跟手拖动）。
+    @State private var barInnerWidth: CGFloat = 0
+    /// 药丸拖动偏移（跟手，未松手不切页）。
+    @State private var pillDragOffset: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     /// iPad 全屏/横屏为 regular 走侧边栏；分屏变窄或 iPhone 为 compact 走胶囊底栏，
@@ -64,17 +74,40 @@ struct ContentView: View {
                 compactView
             }
         }
-        .sensoryFeedback(.selection, trigger: tab)
-        .sensoryFeedback(.impact(weight: .light), trigger: refreshTapCount)
+        // 外观设置真实生效：system 跟随系统，light/dark 强制。
+        .preferredColorScheme(state.appearance == "light" ? .light
+                              : state.appearance == "dark" ? .dark : nil)
+        .tint(ZK.primary)
+        // 震动开关真实控制反馈（关则切页/刷新都不震）。
+        .sensoryFeedback(.selection, trigger: tab) { _, _ in state.hapticsEnabled }
+        .sensoryFeedback(.impact(weight: .light), trigger: refreshTapCount) { _, _ in state.hapticsEnabled }
         .sheet(isPresented: $showLogin) { LoginView() }
         .sheet(isPresented: $showNotifications) { notificationSheet }
-        // 启动即复核通知权限（G9）：权限已被系统关闭则提醒开关回弹。
-        .task { await refreshNotificationStatus() }
-        // 回前台复核（G9）：从系统设置改完通知权限回来，铃铛与开关立即对齐。
+        // 启动即复核通知权限（G9）：权限已被系统关闭则提醒开关回弹；
+        // 同时节流检查新版本、启动前台自动同步（已登录时）。
+        .task {
+            await refreshNotificationStatus()
+            await checkForUpdate()
+            state.startAutoSync()
+        }
+        // 回前台复核（G9）：从系统设置改完通知权限回来，铃铛与开关立即对齐；
+        // 回前台节流检查更新并恢复自动同步，进后台停自动同步不偷跑。
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 Task { await refreshNotificationStatus() }
+                Task { await checkForUpdate() }
+                state.startAutoSync()
+            } else if phase == .background {
+                state.stopAutoSync()
             }
+        }
+        // 登录成功后启动自动同步（启动时未登录，循环要等登录后才起）；
+        // 自动同步开关重新打开时若在前台立即恢复（关闭时 AppState 已停循环）。
+        .onChange(of: state.isLoggedIn) { _, loggedIn in
+            if loggedIn { state.startAutoSync() }
+        }
+        .onChange(of: state.autoSyncEnabled) { _, enabled in
+            if enabled, scenePhase == .active { state.startAutoSync() }
         }
         // 会话失效（G5）：AppState 置位即弹登录页，弹出后复位避免重复触发。
         .onChange(of: state.showLoginPrompt) { _, prompt in
@@ -89,6 +122,92 @@ struct ContentView: View {
             get: { state.errorMessage != nil && !showLogin },
             set: { if !$0 { state.errorMessage = nil } }
         )) { Button("好", role: .cancel) {} } message: { Text(state.errorMessage ?? "") }
+        // 以下弹窗与错误弹窗互斥排队（错误 > 变动告知 > 新版本 > 操作反馈），
+        // 任一时刻只呈现一个，关掉前一个后下一个自动接上，不叠加不丢失；
+        // 登录 sheet 呈现时全部让位（S3）。
+        // 教务变动告知：数据已写入本地，只告知条数、不需确认。
+        .alert("教务数据变动", isPresented: Binding(
+            get: { state.changeNotice != nil && state.errorMessage == nil && !showLogin },
+            set: { if !$0 { state.changeNotice = nil } }
+        )) { Button("好", role: .cancel) {} } message: { Text(state.changeNotice ?? "") }
+        // 新版本：iOS 不能在 App 内覆盖安装，如实引导去 SideStore/AltStore。
+        .alert("发现新版本", isPresented: Binding(
+            get: {
+                availableUpdate != nil && state.errorMessage == nil
+                    && state.changeNotice == nil && !showLogin
+            },
+            set: { if !$0 { availableUpdate = nil } }
+        ), presenting: availableUpdate) { update in
+            Button("打开 SideStore") { openSideStore() }
+            Button("复制源地址") { copySourceAddress() }
+            Button("本版不再提醒") { UpdateChecker.ignore(version: update.version) }
+            Button("稍后", role: .cancel) {}
+        } message: { update in
+            Text(updateAlertMessage(for: update))
+        }
+        // 更新操作反馈（复制成功/未能自动打开等）。
+        .alert("提示", isPresented: Binding(
+            get: {
+                updateNotice != nil && availableUpdate == nil
+                    && state.errorMessage == nil && state.changeNotice == nil
+                    && !showLogin
+            },
+            set: { if !$0 { updateNotice = nil } }
+        )) { Button("好", role: .cancel) {} } message: { Text(updateNotice ?? "") }
+    }
+
+    /// 节流检查新版本（24 小时一次，见 UpdateChecker）：
+    /// 开关关/截图模式不查；失败不记节流时间，下次回前台重试；
+    /// 用户已选「本版不再提醒」的版本不弹窗。
+    private func checkForUpdate() async {
+        guard state.screenshotPage == nil, state.updateCheckEnabled,
+              !updateCheckInFlight, UpdateChecker.shouldCheck() else { return }
+        updateCheckInFlight = true
+        defer { updateCheckInFlight = false }
+        switch await UpdateChecker.check() {
+        case .failed:
+            return
+        case .upToDate:
+            UpdateChecker.markChecked()
+        case .updateAvailable(let update):
+            UpdateChecker.markChecked()
+            if UpdateChecker.ignoredVersion() != update.version {
+                availableUpdate = update
+            }
+        }
+    }
+
+    private func updateAlertMessage(for update: AvailableUpdate) -> String {
+        var lines = ["知课 v\(update.version) 已发布（当前 v\(UpdateChecker.currentVersion)）。"]
+        if let notes = update.notes, !notes.isEmpty {
+            // 更新说明可能较长，弹窗里截断展示，完整说明在 SideStore/AltStore 源里。
+            lines.append(notes.count > 300 ? String(notes.prefix(300)) + "…" : notes)
+        }
+        lines.append("iOS 不能在 App 内覆盖安装，请到 SideStore/AltStore 更新"
+                     + "（已添加知课源则直接更新，未添加先添加源）。")
+        return lines.joined(separator: "\n\n")
+    }
+
+    /// 尝试打开 SideStore（失败再试 AltStore），都打不开则如实提示手动打开，
+    /// 不假装已跳转。用 open 的成功回调判定（canOpenURL 需在 Info.plist
+    /// 预先声明 scheme，未声明会永远返回 false，不能用）。
+    private func openSideStore(attempt: Int = 0) {
+        let schemes = ["sidestore://", "altstore://"]
+        guard attempt < schemes.count, let url = URL(string: schemes[attempt]) else {
+            updateNotice = "未能自动打开 SideStore/AltStore，请手动打开后刷新源，"
+                + "在更新列表里更新知课；未添加知课源的先添加源：\n"
+                + UpdateChecker.sourceURLString
+            return
+        }
+        UIApplication.shared.open(url, options: [:]) { success in
+            if !success { openSideStore(attempt: attempt + 1) }
+        }
+    }
+
+    private func copySourceAddress() {
+        UIPasteboard.general.string = UpdateChecker.sourceURLString
+        updateNotice = "知课源地址已复制：\n\(UpdateChecker.sourceURLString)\n"
+            + "在 SideStore/AltStore 的「源」中添加后，即可在更新列表里更新知课。"
     }
 
     /// compact（iPhone / iPad 窄分屏）：保持原有顶栏 + 悬浮胶囊底栏。
@@ -97,8 +216,23 @@ struct ContentView: View {
             topBar
             page
         }
+        .background(ZK.background.ignoresSafeArea())
         // 底栏走 safeAreaInset 占位，内容区自动避让，不再靠各页底部 padding 硬凑。
         .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar }
+    }
+
+    /// 切页/药丸动画：减弱动态效果时无动画；弹动开用弹簧，关用平滑过渡。
+    private var switchAnimation: Animation? {
+        if reduceMotion { return nil }
+        return state.bounceEnabled ? ZK.spring : .easeInOut(duration: 0.2)
+    }
+
+    private func selectTab(_ item: Tab) {
+        if let animation = switchAnimation {
+            withAnimation(animation) { tab = item }
+        } else {
+            tab = item
+        }
     }
 
     /// regular（iPad 全屏/宽分屏）：NavigationSplitView 五栏侧边栏 + 详情。
@@ -117,7 +251,7 @@ struct ContentView: View {
                     }
                 } footer: {
                     if let updated = visibleUpdatedAt {
-                        Text("更新于 \(updated.formatted(date: .omitted, time: .shortened))")
+                        Text("更新于 \(ZKFormat.time(updated))")
                     }
                 }
             }
@@ -133,7 +267,7 @@ struct ContentView: View {
                 .toolbar {
                     if let updated = visibleUpdatedAt {
                         ToolbarItem(placement: .navigationBarLeading) {
-                            Text("更新于 \(updated.formatted(date: .omitted, time: .shortened))")
+                            Text("更新于 \(ZKFormat.time(updated))")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -149,31 +283,71 @@ struct ContentView: View {
     private var page: some View {
         Group {
             switch tab {
-            case .overview: OverviewView(showLogin: $showLogin)
+            case .overview: OverviewView(showLogin: $showLogin, onNavigate: navigate)
             case .schedule: ScheduleView(showLogin: $showLogin)
             case .freeRooms: FreeRoomsView(showLogin: $showLogin)
             case .grades: GradesView(showLogin: $showLogin)
-            case .more: MoreView(showLogin: $showLogin)
+            case .more: MoreView(showLogin: $showLogin, onNavigate: navigate)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(ZK.background)
+        // 切页动效：淡入 + 轻位移（减弱动态效果时 switchAnimation 为 nil 直接切换）。
+        // id 随 tab 变，入场/离场过渡才成立；各页本就互斥重建，无状态回归。
+        .id(tab)
+        .transition(.opacity.combined(with: .offset(y: 8)))
+        .animation(switchAnimation, value: tab)
+    }
+
+    /// 顶栏：概览页时段问候 + 中文日期，其余页页标题；
+    /// 副标题「更新于 HH:mm」中文 24 小时制。TimelineView 每分钟刷新，
+    /// 跨时段/跨午夜问候与日期自动跟上，不停在启动时刻。
+    private func navigate(_ dest: String) {
+        switch dest {
+        case "freerooms": tab = .freeRooms
+        case "grades": tab = .grades
+        case "schedule": tab = .schedule
+        case "overview": tab = .overview
+        default: break // exams/settings 由更多页 sheet 内嵌展示
+        }
     }
 
     private var topBar: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(tab.title).font(.title2.bold())
-                if let updated = visibleUpdatedAt {
-                    Text("更新于 \(updated.formatted(date: .omitted, time: .shortened))")
-                        .font(.caption).foregroundStyle(.secondary)
+        TimelineView(.everyMinute) { context in
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(topBarTitle(now: context.date))
+                        .font(.title2.bold())
+                        .foregroundStyle(ZK.textPrimary)
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                    if let subtitle = topBarSubtitle(now: context.date) {
+                        Text(subtitle)
+                            .font(.caption).foregroundStyle(ZK.textSecondary)
+                            .lineLimit(1).minimumScaleFactor(0.8)
+                    }
                 }
+                Spacer()
+                refreshButton
+                notificationButton
             }
-            Spacer()
-            refreshButton
-            notificationButton
+            .padding(.horizontal).padding(.vertical, 8)
         }
-        .padding(.horizontal).padding(.vertical, 8)
         .zhikeGlass(in: Rectangle())
+    }
+
+    private func topBarTitle(now: Date) -> String {
+        tab == .overview
+            ? ZKFormat.greeting(hour: Calendar.current.component(.hour, from: now))
+            : tab.title
+    }
+
+    private func topBarSubtitle(now: Date) -> String? {
+        var parts: [String] = []
+        if tab == .overview { parts.append(ZKFormat.date(now)) }
+        if let updated = visibleUpdatedAt {
+            parts.append("更新于 \(ZKFormat.time(updated))")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private var refreshButton: some View {
@@ -208,14 +382,24 @@ struct ContentView: View {
                 .frame(width: 44, height: 44)
                 .zhikeGlass(in: Circle())
                 .overlay(alignment: .topTrailing) {
-                    if state.classReminder && notificationStatus == .denied {
-                        Circle().fill(Color.red)
+                    // 角标口径：有近期（7 天内）考试显示红色数字角标；
+                    // 无近期考试但提醒开着且权限被拒，显示红点示警。
+                    if nearExamCount > 0 {
+                        Text(nearExamCount > 9 ? "9+" : "\(nearExamCount)")
+                            .font(.caption2.bold()).foregroundStyle(.white)
+                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .background(ZK.danger, in: Capsule())
+                            .offset(x: -2, y: 2)
+                    } else if state.classReminder && notificationStatus == .denied {
+                        Circle().fill(ZK.danger)
                             .frame(width: 9, height: 9)
                             .offset(x: -6, y: 6)
                     }
                 }
         }
-        .accessibilityLabel("通知状态")
+        .accessibilityLabel(nearExamCount > 0
+                            ? "通知状态，近 7 天有 \(nearExamCount) 场考试"
+                            : "通知状态")
     }
 
     private var notificationIcon: String {
@@ -242,6 +426,14 @@ struct ContentView: View {
         return state.exams.filter { $0.date >= Date() }.count
     }
 
+    /// 近期考试数（未来 7 天内），供铃铛数字角标；未登录不渲染（S2）。
+    private var nearExamCount: Int {
+        guard state.isLoggedIn else { return 0 }
+        let now = Date()
+        let horizon = now.addingTimeInterval(7 * 24 * 60 * 60)
+        return state.exams.filter { $0.date >= now && $0.date <= horizon }.count
+    }
+
     /// 铃铛打开的是真实的通知状态：提醒开关、提前量、系统权限与近期考试数，
     /// 并给出对应的下一步操作（申请授权 / 去系统设置 / 去「更多」调整）。
     private var notificationSheet: some View {
@@ -259,6 +451,10 @@ struct ContentView: View {
                 }
                 Section("近期考试") {
                     LabeledContent("未考场次", value: "\(upcomingExamCount) 场")
+                    LabeledContent("近 7 天", value: "\(nearExamCount) 场")
+                    LabeledContent("考试提醒",
+                                   value: state.examReminderDays == 0
+                                       ? "考试当天" : "提前 \(state.examReminderDays) 天")
                 }
                 Section {
                     if notificationStatus == .notDetermined {
@@ -298,38 +494,84 @@ struct ContentView: View {
         notificationStatus = await state.reconcileNotificationPermission()
     }
 
-    /// 悬浮胶囊底栏：五栏（概览/课表/空闲教室/成绩/更多），系统材质+语义字号随 Dynamic Type 缩放。
+    /// 悬浮胶囊底栏：五栏（概览/课表/空闲教室/成绩/更多）。
+    /// 选中药丸可横向拖动跟手、松手按落点切页，点击切页保留；
+    /// barStyle=blur 时整栏毛玻璃材质、不用 glassEffect。
     private var bottomBar: some View {
-        HStack(spacing: 4) {
-            ForEach(Tab.allCases, id: \.self) { item in
-                Button {
-                    if reduceMotion {
-                        tab = item
-                    } else {
-                        withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { tab = item }
-                    }
-                } label: {
-                    VStack(spacing: 2) {
-                        Image(systemName: item.icon(selected: tab == item)).font(.body)
-                        Text(item.title).font(.caption2)
-                            .lineLimit(1).minimumScaleFactor(0.8)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 7)
-                    .background(tab == item ? Color.accentColor.opacity(0.18) : Color.clear,
-                                in: Capsule())
-                    .foregroundStyle(tab == item ? Color.accentColor : Color.secondary)
-                    .contentShape(Capsule())
+        let tabs = Tab.allCases
+        let itemWidth = barInnerWidth > 0 ? barInnerWidth / CGFloat(tabs.count) : 0
+        // 药丸位置：当前格 + 拖动偏移，钳在首末格之间不飞出栏外。
+        let pillX = itemWidth > 0
+            ? min(max(CGFloat(tab.rawValue) * itemWidth + pillDragOffset, 0),
+                  CGFloat(tabs.count - 1) * itemWidth)
+            : 0
+        // 拖动中按药丸落点预览选中态（图标/字色跟手变）。
+        let previewIndex = itemWidth > 0
+            ? min(max(Int((pillX / itemWidth).rounded()), 0), tabs.count - 1)
+            : tab.rawValue
+        return HStack(spacing: 0) {
+            ForEach(tabs, id: \.self) { item in
+                let selected = item.rawValue == previewIndex
+                VStack(spacing: 2) {
+                    Image(systemName: item.icon(selected: selected)).font(.body)
+                    Text(item.title).font(.caption2)
+                        .lineLimit(1).minimumScaleFactor(0.8)
                 }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 7)
+                .foregroundStyle(selected ? ZK.primary : ZK.textSecondary)
+                .contentShape(Capsule())
+                .onTapGesture { selectTab(item) }
                 .accessibilityLabel(item.title)
-                .accessibilityAddTraits(tab == item ? [.isSelected] : [])
+                .accessibilityAddTraits(tab == item ? [.isButton, .isSelected] : [.isButton])
+            }
+        }
+        // 量内宽供药丸定位（旋转/分屏变宽时 onChange 同步）。
+        .background {
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear { barInnerWidth = geo.size.width }
+                    .onChange(of: geo.size.width) { _, width in barInnerWidth = width }
+            }
+        }
+        // 选中药丸：单块跟手滑动，不再是每格各自显隐。
+        .background(alignment: .leading) {
+            if itemWidth > 0 {
+                Capsule()
+                    .fill(ZK.primary.opacity(0.18))
+                    .frame(width: itemWidth)
+                    .offset(x: pillX)
             }
         }
         .padding(6)
-        .zhikeGlass(in: Capsule())
+        .zhikeGlass(in: Capsule(), forceBlur: state.barStyle == "blur")
         .shadow(color: .black.opacity(0.12), radius: 16, y: 6)
         .padding(.horizontal, 14)
         .padding(.bottom, 4)
+        // 横向拖动药丸：拖动中只跟手不切页，松手按落点切页并回弹归位；
+        // minimumDistance 与单格点击区分，轻点仍走上面的 onTapGesture。
+        .gesture(
+            DragGesture(minimumDistance: 10)
+                .onChanged { value in
+                    guard itemWidth > 0 else { return }
+                    pillDragOffset = value.translation.width
+                }
+                .onEnded { value in
+                    guard itemWidth > 0 else { pillDragOffset = 0; return }
+                    let targetX = CGFloat(tab.rawValue) * itemWidth + value.translation.width
+                    let target = min(max(Int((targetX / itemWidth).rounded()), 0),
+                                     tabs.count - 1)
+                    if let animation = switchAnimation {
+                        withAnimation(animation) {
+                            pillDragOffset = 0
+                            tab = tabs[target]
+                        }
+                    } else {
+                        pillDragOffset = 0
+                        tab = tabs[target]
+                    }
+                }
+        )
     }
 }
 
@@ -339,8 +581,10 @@ struct ContentView: View {
 /// 最低版本保持 iOS 17 不丢老设备。用 iOS 27 守卫会让 iOS 26 错失玻璃效果。
 private struct ZhikeGlassBackground<S: Shape>: ViewModifier {
     let shape: S
+    /// barStyle=blur 时强制毛玻璃材质，不用 glassEffect（底栏样式设置）。
+    var forceBlur: Bool = false
     func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
+        if !forceBlur, #available(iOS 26.0, *) {
             content.glassEffect(.regular, in: shape)
         } else {
             content.background(.ultraThinMaterial, in: shape)
@@ -349,7 +593,7 @@ private struct ZhikeGlassBackground<S: Shape>: ViewModifier {
 }
 
 private extension View {
-    func zhikeGlass<S: Shape>(in shape: S) -> some View {
-        modifier(ZhikeGlassBackground(shape: shape))
+    func zhikeGlass<S: Shape>(in shape: S, forceBlur: Bool = false) -> some View {
+        modifier(ZhikeGlassBackground(shape: shape, forceBlur: forceBlur))
     }
 }

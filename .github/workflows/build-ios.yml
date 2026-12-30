@@ -95,6 +95,34 @@ jobs:
           gh release edit sideload --repo "$GITHUB_REPOSITORY" \
             --notes "未签名 IPA（commit $GITHUB_SHA），用 AltStore / SideStore 以自己的 Apple ID 重签名安装。免费账号 7 天需续签、最多同时侧载 3 个 App。screenshots.zip 为模拟器演示数据截图（登录/概览/课表/空闲教室/成绩/更多，非真实账号）。"
 
+      # 发布后把版本条目同步进 source.json（SideStore/AltStore 源与 App 内
+      # 更新检查共用同一份）并提交回 main。--only-if-missing-or-incomplete：
+      # 条目已预置且 size 已填时不改文件，避免每次构建无谓提交；预置条目
+      # size 未填时只回填 size/build、保留预置的详细更新说明。
+      # 提交带 [skip ci] 防触发循环构建；仍在同一单 job 内顺序执行，
+      # 顶部 permissions contents: write 已授权提交回仓。
+      - name: Update source.json and commit back to main
+        if: github.ref == 'refs/heads/main'
+        run: |
+          VERSION=$(sed -n 's/.*MARKETING_VERSION: *"\([^"]*\)".*/\1/p' project.yml | head -n 1)
+          BUILD=$(sed -n 's/.*CURRENT_PROJECT_VERSION: *"\([^"]*\)".*/\1/p' project.yml | head -n 1)
+          SIZE=$(stat -f%z Zhike-unsigned.ipa)
+          test -n "$VERSION"
+          python3 scripts/update_source.py "$VERSION" \
+            "知课 iOS v$VERSION：课表/成绩/考试/空闲教室、应用内更新检查与前台自动同步。未签名 IPA，需用 SideStore / AltStore 以自己的 Apple ID 重签名安装（免费账号 7 天需续签）；最低 iOS 17.0，支持 iPhone / iPad。详细变更见 GitHub Release v$VERSION 说明。" \
+            --size "$SIZE" --build "$BUILD" --only-if-missing-or-incomplete
+          if [ -z "$(git status --porcelain -- source.json)" ]; then
+            echo "source.json 无变化，不提交"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add source.json
+          git commit -m "更新 source.json 到 v$VERSION（回填 IPA size/build） [skip ci]"
+          # 构建期间 main 可能已被新推送推进，先 rebase 再推，避免 non-fast-forward 失败发邮件。
+          git pull --rebase origin main
+          git push origin HEAD:main
+
       # 模拟器逐页截图（演示数据）：放在 IPA 发布之后，截图失败不影响 IPA 已发布；
       # 仍在同一单 job 内顺序执行，不新增 job/matrix。
       - name: Simulator screenshots (demo data)

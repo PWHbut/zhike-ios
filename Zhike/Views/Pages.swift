@@ -15,37 +15,135 @@ private extension View {
     func contentWidthLimit() -> some View { modifier(ContentWidthLimit()) }
 }
 
-private let courseColors: [Color] = [.blue, .teal, .orange, .purple, .pink, .green, .indigo, .red]
+/// 全页统一中文 24 小时制时间格式（zh_CN + HH:mm），考试日期用中文星期。
+private enum ZKDateFormat {
+    private static func makeFormatter(_ format: String) -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = format
+        return formatter
+    }
+    private static let timeFormatter = makeFormatter("HH:mm")
+    private static let examFormatter = makeFormatter("M月d日 EEEE HH:mm")
+    private static let updatedFormatter = makeFormatter("M月d日 HH:mm")
+
+    static func time(_ date: Date) -> String { timeFormatter.string(from: date) }
+    static func examDateTime(_ date: Date) -> String { examFormatter.string(from: date) }
+    static func updated(_ date: Date) -> String { updatedFormatter.string(from: date) }
+
+    /// 节次起止时刻，如 08:20-09:55；节次不在作息表内时返回 nil。
+    static func periodRange(startPeriod: Int, endPeriod: Int) -> String? {
+        guard let start = CourseSchedule.periodStart(period: startPeriod),
+              let end = CourseSchedule.periodEnd(period: endPeriod) else { return nil }
+        return String(format: "%02d:%02d-%02d:%02d",
+                      start.hour, start.minute, end.hour, end.minute)
+    }
+
+    /// 距考试的整天数（按自然日算，今天考为 0，已考为负数）。
+    static func daysUntil(_ date: Date, calendar: Calendar = .current) -> Int {
+        calendar.dateComponents([.day],
+                                from: calendar.startOfDay(for: Date()),
+                                to: calendar.startOfDay(for: date)).day ?? 0
+    }
+
+    static func countdownText(for exam: Exam) -> String {
+        if exam.date < Date() { return "已考" }
+        switch daysUntil(exam.date) {
+        case 0: return "今天"
+        case 1: return "明天"
+        case let days: return "\(days) 天后"
+        }
+    }
+}
+
+private enum ZKInfo {
+    static var versionText: String {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+        switch (version, build) {
+        case let (version?, build?) where !version.isEmpty && !build.isEmpty:
+            return "iOS \(version)（\(build)）"
+        case let (version?, _) where !version.isEmpty:
+            return "iOS \(version)"
+        default:
+            return "--"
+        }
+    }
+}
+
+/// 分区标题行：标题 + 右侧辅助信息（数量/口径），紧凑间距。
+private struct ZKSectionHeader: View {
+    let title: String
+    var trailing: String? = nil
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(title).font(.headline).foregroundStyle(ZK.textPrimary)
+            Spacer()
+            if let trailing {
+                Text(trailing).font(.caption).foregroundStyle(ZK.textSecondary)
+                    .multilineTextAlignment(.trailing)
+            }
+        }
+    }
+}
+
+/// 空态卡：如实说明暂无数据与下一步，不留空白。
+private struct ZKEmptyCard: View {
+    let icon: String
+    let title: String
+    var subtitle: String? = nil
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.title3).foregroundStyle(ZK.textSecondary)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.subheadline.bold()).foregroundStyle(ZK.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let subtitle {
+                    Text(subtitle).font(.caption).foregroundStyle(ZK.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .zkCard()
+        .accessibilityElement(children: .combine)
+    }
+}
 
 struct CourseRow: View {
     let course: Course
     /// 本周不上的课弱化显示（课表「突出本周」开启时），并标注「本周不上」。
     var dimmed: Bool = false
-    /// colorIndex 可能为负数（服务端/旧数据），直接取模会得到负下标崩溃，做安全取模。
-    private var color: Color {
-        courseColors[course.safeColorIndex(paletteCount: courseColors.count)]
-    }
+    /// 课程 12 色调色板（ZK.courseColor 内部安全取模，负数/越界不崩溃）。
+    private var color: Color { ZK.courseColor(course.colorIndex) }
     var body: some View {
         HStack(spacing: 12) {
             RoundedRectangle(cornerRadius: 3)
                 .fill(color)
                 .frame(width: 5)
             VStack(alignment: .leading, spacing: 3) {
-                Text(course.name).font(.headline)
+                Text(course.name).font(.headline).foregroundStyle(ZK.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
-                Text("第\(course.startPeriod)-\(course.endPeriod)节 · \(course.room) · \(course.teacher)")
-                    .font(.subheadline).foregroundStyle(.secondary)
+                Text(detailText)
+                    .font(.subheadline).foregroundStyle(ZK.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
-                Text(course.weeks).font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                if !course.weeks.isEmpty {
+                    Text(course.weeks).font(.caption).foregroundStyle(ZK.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if dimmed {
-                    Text("本周不上").font(.caption.bold()).foregroundStyle(.orange)
+                    Text("本周不上").font(.caption.bold()).foregroundStyle(ZK.warning)
                 }
             }
             Spacer()
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+        .zkCard()
         .opacity(dimmed ? 0.45 : 1)
         .accessibilityElement(children: .combine)
         .contextMenu {
@@ -62,6 +160,17 @@ struct CourseRow: View {
             }
         }
     }
+
+    private var detailText: String {
+        let period = "第\(course.startPeriod)-\(course.endPeriod)节"
+        let place = [course.room, course.teacher].filter { !$0.isEmpty }
+            .joined(separator: " · ")
+        if let range = ZKDateFormat.periodRange(startPeriod: course.startPeriod,
+                                                endPeriod: course.endPeriod) {
+            return place.isEmpty ? "\(range) · \(period)" : "\(range) · \(period) · \(place)"
+        }
+        return place.isEmpty ? period : "\(period) · \(place)"
+    }
 }
 
 /// 未登录引导（S2+S6）：未登录时各数据页只显示此卡 + 登录按钮，
@@ -70,47 +179,115 @@ struct LoginGuideView: View {
     @EnvironmentObject var state: AppState
     let onLogin: () -> Void
     var body: some View {
-        VStack(spacing: 16) {
+        VStack(spacing: 14) {
             Image(systemName: "graduationcap.circle")
-                .font(.largeTitle).foregroundStyle(.secondary)
+                .font(.largeTitle).foregroundStyle(ZK.primary)
                 .accessibilityHidden(true)
-            Text("尚未登录教务").font(.headline)
+            Text("尚未登录教务").font(.headline).foregroundStyle(ZK.textPrimary)
             Text("登录后查看课表、成绩、考试与空闲教室。未登录时不显示本地缓存数据。")
-                .font(.subheadline).foregroundStyle(.secondary)
+                .font(.subheadline).foregroundStyle(ZK.textSecondary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
             Button("登录教务", action: onLogin)
                 .buttonStyle(.borderedProminent)
+                .tint(ZK.primary)
                 .controlSize(.large)
             if state.hasSavedCredentials && state.biometricLogin && BiometricAuth.canUnlock {
                 Text("已保留登录凭据，可用\(BiometricAuth.kindName)或设备密码解锁登录")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(ZK.textSecondary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+        .frame(maxWidth: 520)
         .padding(24)
+        .zkCard()
+        .padding(ZK.pagePadding)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(ZK.background)
         .contentWidthLimit()
+    }
+}
+
+/// 概览 KPI 卡：首卡蓝渐变白字，其余走 zkCard；三卡等高紧凑排列。
+private struct ZKKPICard: View {
+    let title: String
+    let value: String
+    let subtitle: String
+    var highlighted: Bool = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.caption.bold())
+                .foregroundStyle(highlighted ? Color.white.opacity(0.85) : ZK.textSecondary)
+                .lineLimit(1).minimumScaleFactor(0.8)
+            Text(value)
+                .font(.title2.bold()).monospacedDigit()
+                .foregroundStyle(highlighted ? Color.white : ZK.textPrimary)
+                .lineLimit(1).minimumScaleFactor(0.6)
+            Text(subtitle)
+                .font(.caption)
+                .foregroundStyle(highlighted ? Color.white.opacity(0.85) : ZK.textSecondary)
+                .lineLimit(2).minimumScaleFactor(0.8)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, minHeight: 78, alignment: .topLeading)
+        .modifier(ZKKPICardBackground(highlighted: highlighted))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(title)，\(value)，\(subtitle)")
+    }
+}
+
+private struct ZKKPICardBackground: ViewModifier {
+    let highlighted: Bool
+    func body(content: Content) -> some View {
+        if highlighted {
+            content
+                .padding(14)
+                .background(
+                    LinearGradient(colors: [ZK.primary, ZK.primaryDark],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing),
+                    in: RoundedRectangle(cornerRadius: ZK.radiusCard))
+        } else {
+            content.padding(14).zkCard()
+        }
     }
 }
 
 struct OverviewView: View {
     @EnvironmentObject var state: AppState
     @Binding var showLogin: Bool
+    /// 可选导航回调（父级接线后空闲教室卡可真实跳转，字符串同 MoreView：
+    /// exams/grades/freerooms/settings）；无回调时卡片只作数量+提示，不假装可点。
+    var onNavigate: ((String) -> Void)? = nil
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     /// regular（iPad）按可用宽度自适应多列；compact 保持单列。
-    /// 列数随横竖屏/分屏宽度变化，不写死。
     private var cardColumns: [GridItem] {
         horizontalSizeClass == .regular
-            ? [GridItem(.adaptive(minimum: 300), spacing: 12)]
+            ? [GridItem(.adaptive(minimum: 300), spacing: ZK.spacing)]
             : [GridItem(.flexible())]
     }
     /// 只显示还没考的考试，并按时间从近到远排序（已考完的不再占位）。
     private var upcomingExams: [Exam] {
         state.exams.filter { $0.date >= Date() }.sorted { $0.date < $1.date }
     }
+    private var currentWeek: Int { CourseSchedule.currentWeek() }
+    private var weekdayNames = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+
+    /// 今天下一节（含正在上的课）：结束时刻还没过的第一节。
+    private var nextCourse: (course: Course, start: Date, ongoing: Bool)? {
+        let now = Date()
+        for course in state.todayCourses {
+            guard let start = CourseSchedule.startDate(for: course, onDayContaining: now),
+                  let end = CourseSchedule.endDate(for: course, onDayContaining: now),
+                  end > now else { continue }
+            return (course, start, start <= now)
+        }
+        return nil
+    }
+
     var body: some View {
         if !state.isLoggedIn {
             LoginGuideView { showLogin = true }
@@ -121,50 +298,186 @@ struct OverviewView: View {
 
     private var overviewBody: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("今日课程").font(.headline)
+            VStack(alignment: .leading, spacing: ZK.spacing) {
+                kpiRow
+                semesterProgressCard
+                ZKSectionHeader(title: "今日课程",
+                                trailing: todayTrailingText)
                 if state.todayCourses.isEmpty {
-                    Text("今天没有课").foregroundStyle(.secondary)
+                    ZKEmptyCard(icon: "calendar.badge.checkmark",
+                                title: "今天没有课",
+                                subtitle: "可以去看看空闲教室或近期考试安排")
                 } else {
-                    LazyVGrid(columns: cardColumns,
-                              spacing: horizontalSizeClass == .regular ? 12 : 16) {
-                        ForEach(state.todayCourses) { (course: Course) in CourseRow(course: course) }
+                    LazyVGrid(columns: cardColumns, spacing: ZK.spacing) {
+                        ForEach(state.todayCourses) { (course: Course) in
+                            CourseRow(course: course)
+                        }
                     }
                 }
-                Text("近期考试").font(.headline)
+                ZKSectionHeader(title: "近期考试",
+                                trailing: upcomingExams.isEmpty ? nil : "未考 \(upcomingExams.count) 场")
                 if upcomingExams.isEmpty {
-                    Text("暂无近期考试").foregroundStyle(.secondary)
+                    ZKEmptyCard(icon: "doc.text.magnifyingglass",
+                                title: "暂无近期考试",
+                                subtitle: "教务公布考试安排后会显示在这里")
+                } else {
+                    LazyVGrid(columns: cardColumns, spacing: ZK.spacing) {
+                        ForEach(Array(upcomingExams.prefix(3))) { (exam: Exam) in
+                            ExamCard(exam: exam)
+                        }
+                    }
+                    if upcomingExams.count > 3 {
+                        Text("还有 \(upcomingExams.count - 3) 场未考，可在「更多 → 考试安排」查看全部")
+                            .font(.caption).foregroundStyle(ZK.textSecondary)
+                    }
                 }
-                LazyVGrid(columns: cardColumns,
-                              spacing: horizontalSizeClass == .regular ? 12 : 16) {
-                    ForEach(upcomingExams) { (exam: Exam) in ExamCard(exam: exam) }
-                }
+                freeRoomsEntryCard
             }
-            .padding()
+            .padding(ZK.pagePadding)
             .contentWidthLimit()
         }
+        .background(ZK.background)
         .refreshable { await state.refresh() }
+    }
+
+    private var todayTrailingText: String {
+        let weekday = weekdayNames[CourseSchedule.appWeekday(for: Date()) - 1]
+        return currentWeek > 0 ? "\(weekday) · 第 \(currentWeek) 周" : weekday
+    }
+
+    private var kpiRow: some View {
+        HStack(alignment: .top, spacing: ZK.spacing) {
+            ZKKPICard(title: "今日课程",
+                      value: "\(state.todayCourses.count) 节",
+                      subtitle: state.todayCourses.isEmpty
+                          ? "今天没有课"
+                          : "第 \(state.todayCourses.first?.startPeriod ?? 0) 节开始",
+                      highlighted: true)
+            if let next = nextCourse {
+                ZKKPICard(title: next.ongoing ? "正在上课" : "下一节",
+                          value: ZKDateFormat.time(next.start),
+                          subtitle: [next.course.name, next.course.room]
+                              .filter { !$0.isEmpty }.joined(separator: " · "))
+            } else if state.grades.contains(where: { $0.numericScore != nil }) {
+                // 今天没课了，第二卡改放加权平均，不留空位。
+                ZKKPICard(title: "加权平均",
+                          value: String(format: "%.1f", state.gpa),
+                          subtitle: "按学分加权")
+            } else {
+                ZKKPICard(title: "下一节", value: "--", subtitle: "今天暂无后续课程")
+            }
+            if let exam = upcomingExams.first {
+                ZKKPICard(title: "近期考试",
+                          value: ZKDateFormat.countdownText(for: exam),
+                          subtitle: "\(exam.courseName) · \(ZKDateFormat.examDateTime(exam.date))")
+            } else {
+                ZKKPICard(title: "近期考试", value: "暂无", subtitle: "未考 0 场")
+            }
+        }
+    }
+
+    private var semesterProgressCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("学期进度").font(.headline).foregroundStyle(ZK.textPrimary)
+                Spacer()
+                Text(currentWeek > 0 ? "第 \(currentWeek) 周 / 共 24 周" : "当前周未知 / 共 24 周")
+                    .font(.subheadline.bold()).foregroundStyle(ZK.primary)
+                    .monospacedDigit()
+            }
+            ProgressView(value: Double(min(max(currentWeek, 0), 24)), total: 24)
+                .tint(ZK.primary)
+            Text(currentWeek > 0
+                 ? "口径：按开学第一周周一推算当前教学周，学期共 24 周，已过 \(Int((Double(min(currentWeek, 24)) / 24 * 100).rounded()))%"
+                 : "口径：按开学第一周周一推算当前教学周，学期共 24 周；当前不在学期周次范围内")
+                .font(.caption).foregroundStyle(ZK.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .zkCard()
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private var freeRoomsEntryCard: some View {
+        let content = HStack(spacing: 12) {
+            Image(systemName: "building.2")
+                .font(.title3).foregroundStyle(ZK.primary)
+                .frame(width: 40, height: 40)
+                .background(ZK.primary.opacity(0.12),
+                            in: RoundedRectangle(cornerRadius: ZK.radiusSmall))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("空闲教室").font(.headline).foregroundStyle(ZK.textPrimary)
+                Text(freeRoomsHint)
+                    .font(.caption).foregroundStyle(ZK.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+            VStack(alignment: .trailing, spacing: 2) {
+                Text("\(state.freeRooms.count)").font(.title2.bold())
+                    .foregroundStyle(ZK.textPrimary).monospacedDigit()
+                Text("间可用").font(.caption).foregroundStyle(ZK.textSecondary)
+            }
+            if onNavigate != nil {
+                Image(systemName: "chevron.right")
+                    .font(.caption.bold()).foregroundStyle(ZK.textSecondary)
+                    .accessibilityHidden(true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .zkCard()
+
+        if let onNavigate {
+            Button { onNavigate("freerooms") } label: { content }
+                .buttonStyle(.plain)
+                .accessibilityLabel("空闲教室，\(state.freeRooms.count) 间可用，\(freeRoomsHint)")
+        } else {
+            content.accessibilityElement(children: .combine)
+        }
+    }
+
+    private var freeRoomsHint: String {
+        if state.freeRooms.isEmpty {
+            return "暂无空闲教室数据，下拉刷新后点底栏「空闲教室」查看"
+        }
+        let buildings = Set(state.freeRooms.map(\.building)).count
+        return "\(buildings) 栋教学楼 · 今日节次口径空闲，非全天；点底栏「空闲教室」按楼栋查看"
     }
 }
 
 struct ExamCard: View {
     let exam: Exam
+    private var isPast: Bool { exam.date < Date() }
+    private var countdownColor: Color {
+        if isPast { return ZK.textSecondary }
+        return ZKDateFormat.daysUntil(exam.date) <= 3 ? ZK.warning : ZK.primary
+    }
     var body: some View {
-        HStack {
-            VStack(alignment: .leading) {
-                Text(exam.courseName).font(.headline)
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(exam.courseName).font(.headline).foregroundStyle(ZK.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
-                Text("\(exam.date.formatted(date: .abbreviated, time: .shortened)) · \(exam.room)")
-                    .font(.subheadline).foregroundStyle(.secondary)
+                Text("\(ZKDateFormat.examDateTime(exam.date)) · \(exam.room)")
+                    .font(.subheadline).foregroundStyle(ZK.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
+                Text(exam.seat.isEmpty ? "座位号未公布" : "座位号 \(exam.seat)")
+                    .font(.caption).foregroundStyle(ZK.textSecondary)
             }
             Spacer()
-            Text("\(max(0, Calendar.current.dateComponents([.day], from: Date(), to: exam.date).day ?? 0)) 天")
-                .font(.headline).foregroundStyle(.orange)
+            Text(ZKDateFormat.countdownText(for: exam))
+                .font(.subheadline.bold()).foregroundStyle(countdownColor)
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .background(countdownColor.opacity(0.12), in: Capsule())
+                .fixedSize()
         }
-        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+        .padding(12)
+        .zkCard()
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(exam.courseName)，\(ZKDateFormat.examDateTime(exam.date))，\(exam.room)，\(exam.seat.isEmpty ? "座位号未公布" : "座位号 \(exam.seat)")，\(ZKDateFormat.countdownText(for: exam))")
     }
 }
 
@@ -172,9 +485,6 @@ struct ScheduleView: View {
     @EnvironmentObject var state: AppState
     @Binding var showLogin: Bool
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    /// 默认选中今天（1=周一 ... 7=周日），而不是写死周一。
-    @State private var weekday: Int = CourseSchedule.appWeekday(for: Date())
     /// 突出本周（默认开）：本周不上的课弱化并标注，不隐藏，避免误以为没课。
     @State private var highlightCurrentWeek = true
     private let names = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
@@ -189,33 +499,57 @@ struct ScheduleView: View {
     }
 
     private var schedulePage: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: ZK.spacing) {
             if state.classReminder && notificationStatus == .denied {
                 HStack(spacing: 8) {
                     Label("通知权限未开启，上课提醒不会送达", systemImage: "bell.slash")
-                        .font(.subheadline)
+                        .font(.subheadline).foregroundStyle(ZK.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     Button("去开启") { NotificationManager.openSystemSettings() }
-                        .font(.subheadline.bold())
+                        .font(.subheadline.bold()).foregroundStyle(ZK.primary)
                 }
-                .padding(.horizontal).padding(.vertical, 10)
-                .background(Color.orange.opacity(0.15))
+                .padding(.horizontal, 12).padding(.vertical, 10)
+                .background(ZK.warning.opacity(0.15),
+                            in: RoundedRectangle(cornerRadius: ZK.radiusSmall))
+                .padding(.horizontal, ZK.pagePadding)
             }
             // 当前教学周 + 突出本周开关（默认开，弱化非本周课）。
             HStack(spacing: 12) {
-                Label(currentWeek > 0 ? "当前第 \(currentWeek) 周" : "当前教学周未知",
-                      systemImage: "calendar")
-                    .font(.subheadline.bold())
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Label(currentWeek > 0 ? "当前第 \(currentWeek) 周" : "当前教学周未知",
+                          systemImage: "calendar")
+                        .font(.subheadline.bold()).foregroundStyle(ZK.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("整周网格 · 左右滑动查看，今天列已高亮")
+                        .font(.caption).foregroundStyle(ZK.textSecondary)
+                }
                 Spacer()
                 Toggle("突出本周", isOn: $highlightCurrentWeek)
-                    .font(.subheadline)
+                    .font(.subheadline).foregroundStyle(ZK.textPrimary)
+                    .tint(ZK.primary)
                     .fixedSize()
                     .disabled(currentWeek == 0)
             }
-            .padding(.horizontal).padding(.vertical, 8)
-            scheduleBody
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .zkCard()
+            .padding(.horizontal, ZK.pagePadding)
+            if state.courses.isEmpty {
+                Text("暂无课表数据，下拉刷新重试")
+                    .font(.subheadline).foregroundStyle(ZK.textSecondary)
+                    .padding(.horizontal, ZK.pagePadding)
+            }
+            // iPhone 与 iPad 统一整周网格：列宽保底、宽度不足时横向滚动，
+            // 不再用星期分段列表（网格课程块已带无障碍标签）。
+            WeekGridView(courses: state.courses, names: names,
+                         currentWeek: currentWeek, highlightCurrentWeek: highlightCurrentWeek)
+                .refreshable { await state.refresh() }
         }
+        .padding(.top, ZK.spacing)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(ZK.background)
+        .animation(ZK.spring, value: highlightCurrentWeek)
         .task { notificationStatus = await state.reconcileNotificationPermission() }
         // 回前台复核权限（G9）：系统设置里关掉通知后横幅与开关立即对齐。
         .onChange(of: scenePhase) { _, phase in
@@ -224,47 +558,11 @@ struct ScheduleView: View {
             }
         }
     }
-
-    @ViewBuilder
-    private var scheduleBody: some View {
-        if horizontalSizeClass == .regular {
-            // iPad：周一至周日整周网格一屏看全，不再逐日切换。
-            WeekGridView(courses: state.courses, names: names,
-                         currentWeek: currentWeek, highlightCurrentWeek: highlightCurrentWeek)
-                .refreshable { await state.refresh() }
-        } else {
-            compactBody
-        }
-    }
-
-    private var compactBody: some View {
-        VStack(spacing: 12) {
-            Picker("星期", selection: $weekday) {
-                ForEach(1...7, id: \.self) { Text(names[$0 - 1]).tag($0) }
-            }
-            .pickerStyle(.segmented).padding(.horizontal)
-            ScrollView {
-                VStack(spacing: 12) {
-                    let list = state.courses.filter { $0.weekday == weekday }
-                        .sorted { $0.startPeriod < $1.startPeriod }
-                    if list.isEmpty { Text("这一天没有课").foregroundStyle(.secondary).padding(.top, 40) }
-                    ForEach(list) { (course: Course) in
-                        CourseRow(course: course,
-                                  dimmed: highlightCurrentWeek
-                                      && !CourseSchedule.isInWeek(course, week: currentWeek))
-                    }
-                }
-                .padding()
-            }
-            .refreshable { await state.refresh() }
-        }
-        .padding(.top, 12)
-    }
 }
 
-/// iPad 整周课表：左侧节次栏（节号 + 开始时间），右侧周一至周日 7 列，
-/// 课程块按起止节跨行合并。列宽按详情区实际宽度计算（侧边栏开合、横竖屏、
-/// 分屏拖拽都会重算）；宽度不足时列宽保底并可横向滚动，不挤压到不可读。
+/// 整周课表网格（iPhone / iPad 共用）：左侧节次栏（节号 + 开始时间），
+/// 右侧周一至周日 7 列，课程块按起止节跨行合并。列宽按可用宽度计算；
+/// 宽度不足时列宽保底并可横向滚动，不挤压到不可读。
 struct WeekGridView: View {
     let courses: [Course]
     let names: [String]
@@ -306,6 +604,7 @@ struct WeekGridView: View {
                 .padding(16)
                 .frame(minWidth: geo.size.width)  // 窄于屏幕时居中，不贴左留大片空白
             }
+            .scrollIndicators(.hidden)
         }
     }
 
@@ -322,11 +621,17 @@ struct WeekGridView: View {
         ForEach(1...7, id: \.self) { weekday in
             Text(names[weekday - 1])
                 .font(.subheadline.bold())
-                .foregroundStyle(weekday == todayWeekday ? Color.white : Color.primary)
+                .foregroundStyle(weekday == todayWeekday ? Color.white : ZK.textPrimary)
                 .frame(width: columnWidth, height: headerHeight)
                 .background(
-                    weekday == todayWeekday ? Color.accentColor : Color(.secondarySystemBackground),
-                    in: RoundedRectangle(cornerRadius: 10))
+                    weekday == todayWeekday ? ZK.primary : ZK.card,
+                    in: RoundedRectangle(cornerRadius: ZK.radiusSmall))
+                .overlay {
+                    if weekday != todayWeekday {
+                        RoundedRectangle(cornerRadius: ZK.radiusSmall)
+                            .stroke(ZK.separator, lineWidth: 0.5)
+                    }
+                }
                 .offset(x: x(forWeekday: weekday, columnWidth: columnWidth), y: 0)
                 .accessibilityLabel(weekday == todayWeekday ? "\(names[weekday - 1])，今天" : names[weekday - 1])
         }
@@ -336,10 +641,11 @@ struct WeekGridView: View {
     private func periodRail() -> some View {
         ForEach(1...maxPeriod, id: \.self) { period in
             VStack(spacing: 2) {
-                Text("\(period)").font(.subheadline.bold()).monospacedDigit()
+                Text("\(period)").font(.subheadline.bold())
+                    .foregroundStyle(ZK.textPrimary).monospacedDigit()
                 if let start = CourseSchedule.periodStart(period: period) {
-                    Text(String(format: "%d:%02d", start.hour, start.minute))
-                        .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
+                    Text(String(format: "%02d:%02d", start.hour, start.minute))
+                        .font(.caption2).foregroundStyle(ZK.textSecondary).monospacedDigit()
                 }
             }
             .frame(width: railWidth, height: rowHeight)
@@ -352,8 +658,8 @@ struct WeekGridView: View {
     private func backgroundCells(columnWidth: CGFloat) -> some View {
         ForEach(1...maxPeriod, id: \.self) { period in
             ForEach(1...7, id: \.self) { weekday in
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(Color(.tertiarySystemFill).opacity(0.5))
+                RoundedRectangle(cornerRadius: ZK.radiusSmall)
+                    .fill(ZK.cardElevated.opacity(0.55))
                     .frame(width: columnWidth, height: rowHeight)
                     .offset(x: x(forWeekday: weekday, columnWidth: columnWidth),
                             y: y(forPeriod: period))
@@ -386,37 +692,35 @@ struct WeekGridView: View {
     }
 }
 
-/// 整周网格里的课程块：课名、教室、教师、节次，颜色与列表一致（同课同色）。
+/// 整周网格里的课程块：课名、教室、教师、节次，颜色与列表一致（同课同色，12 色）。
 struct CourseGridCard: View {
     let course: Course
-    /// 本周不上的课弱化显示（与 compact 列表同一口径）。
+    /// 本周不上的课弱化显示（与列表同一口径）。
     var dimmed: Bool = false
-    private var color: Color {
-        courseColors[course.safeColorIndex(paletteCount: courseColors.count)]
-    }
+    private var color: Color { ZK.courseColor(course.colorIndex) }
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             // 宁小勿切：课名/教室/教师允许换行 + 缩小字号，不单行截断；
             // 行高已随字阶缩放（WeekGridView 的 ScaledMetric）。
-            Text(course.name).font(.caption.bold())
+            Text(course.name).font(.caption.bold()).foregroundStyle(ZK.textPrimary)
                 .minimumScaleFactor(0.7)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(course.room).font(.caption2).foregroundStyle(.secondary)
+            Text(course.room).font(.caption2).foregroundStyle(ZK.textSecondary)
                 .minimumScaleFactor(0.7)
                 .fixedSize(horizontal: false, vertical: true)
             Text("\(course.teacher) · 第\(course.startPeriod)-\(course.endPeriod)节")
-                .font(.caption2).foregroundStyle(.secondary)
+                .font(.caption2).foregroundStyle(ZK.textSecondary)
                 .minimumScaleFactor(0.7)
                 .fixedSize(horizontal: false, vertical: true)
             if dimmed {
-                Text("本周不上").font(.caption2.bold()).foregroundStyle(.orange)
+                Text("本周不上").font(.caption2.bold()).foregroundStyle(ZK.warning)
             }
             Spacer(minLength: 0)
         }
         .opacity(dimmed ? 0.45 : 1)
         .padding(6)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(color.opacity(0.18), in: RoundedRectangle(cornerRadius: 10))
+        .background(color.opacity(0.18), in: RoundedRectangle(cornerRadius: ZK.radiusSmall))
         .overlay(alignment: .leading) {
             RoundedRectangle(cornerRadius: 2).fill(color).frame(width: 4)
         }
@@ -467,9 +771,14 @@ struct FreeRoomsView: View {
     }
 
     private var freeRoomsBody: some View {
-        VStack(spacing: 12) {
-            HStack {
-                Text("教学楼").font(.headline)
+        VStack(spacing: ZK.spacing) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("教学楼").font(.headline).foregroundStyle(ZK.textPrimary)
+                    Text("共 \(state.freeRooms.count) 间可用 · 今日节次口径空闲，非全天")
+                        .font(.caption).foregroundStyle(ZK.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Spacer()
                 // 楼栋数量多时 segmented 会溢出挤压，改用 menu 选择。
                 Picker("教学楼", selection: Binding(
@@ -479,49 +788,43 @@ struct FreeRoomsView: View {
                     ForEach(buildings, id: \.self) { Text($0).tag($0) }
                 }
                 .pickerStyle(.menu)
+                .tint(ZK.primary)
             }
-            .padding(.horizontal)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .zkCard()
+            .padding(.horizontal, ZK.pagePadding)
             if filteredRooms.isEmpty {
                 // 空态也包进可滚动容器并支持下拉刷新（G12），与有数据时一致；
                 // scrollBounceBehavior 保证内容不满一屏时也能下拉。
                 ScrollView {
-                    VStack(spacing: 12) {
-                        Text(state.freeRooms.isEmpty ? "暂无空闲教室数据" : "该教学楼暂无空闲教室")
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                        Text("下拉刷新重试")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.horizontal).padding(.top, 80)
+                    ZKEmptyCard(icon: "building.2",
+                                title: state.freeRooms.isEmpty ? "暂无空闲教室数据" : "该教学楼暂无空闲教室",
+                                subtitle: "下拉刷新重试")
+                        .padding(.horizontal, ZK.pagePadding)
+                        .padding(.top, 40)
+                        .contentWidthLimit()
                 }
                 .scrollBounceBehavior(.always)
                 .refreshable { await state.refresh() }
-            } else if horizontalSizeClass == .regular {
+            } else {
                 ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 260), spacing: 12)],
-                              spacing: 12) {
+                    LazyVGrid(columns: horizontalSizeClass == .regular
+                                  ? [GridItem(.adaptive(minimum: 260), spacing: ZK.spacing)]
+                                  : [GridItem(.flexible())],
+                              spacing: ZK.spacing) {
                         ForEach(filteredRooms) { (room: FreeRoom) in RoomCard(room: room) }
                     }
-                    .padding()
+                    .padding(.horizontal, ZK.pagePadding)
+                    .padding(.bottom, ZK.pagePadding)
+                    .contentWidthLimit()
                 }
-                .refreshable { await state.refresh() }
-            } else {
-                List(filteredRooms) { (room: FreeRoom) in
-                    HStack {
-                        VStack(alignment: .leading) {
-                            Text("\(room.building) \(room.room)").font(.headline)
-                            Text("空闲：\(room.displayFreePeriods)").font(.subheadline).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Text("\(room.capacity) 座").foregroundStyle(.secondary)
-                    }
-                }
-                .listStyle(.plain)
                 .refreshable { await state.refresh() }
             }
         }
-        .padding(.top, 12)
+        .padding(.top, ZK.spacing)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(ZK.background)
         .onChange(of: state.freeRooms) { _, rooms in
             if building != "全部" && !rooms.contains(where: { $0.building == building }) {
                 building = "全部"
@@ -533,19 +836,22 @@ struct FreeRoomsView: View {
 struct RoomCard: View {
     let room: FreeRoom
     var body: some View {
-        HStack {
+        HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
                 Text("\(room.building) \(room.room)").font(.headline)
+                    .foregroundStyle(ZK.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
-                Text("空闲：\(room.displayFreePeriods)").font(.subheadline).foregroundStyle(.secondary)
+                Text("空闲：\(room.displayFreePeriods)").font(.subheadline)
+                    .foregroundStyle(ZK.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
-            Text("\(room.capacity) 座").foregroundStyle(.secondary)
+            Text("\(room.capacity) 座").foregroundStyle(ZK.textSecondary)
+                .monospacedDigit()
         }
-        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+        .padding(12)
+        .zkCard()
         .accessibilityElement(children: .combine)
     }
 }
@@ -557,7 +863,7 @@ struct GradesView: View {
 
     private var cardColumns: [GridItem] {
         horizontalSizeClass == .regular
-            ? [GridItem(.adaptive(minimum: 300), spacing: 12)]
+            ? [GridItem(.adaptive(minimum: 300), spacing: ZK.spacing)]
             : [GridItem(.flexible())]
     }
     var body: some View {
@@ -570,8 +876,8 @@ struct GradesView: View {
 
     private var gradesBody: some View {
         ScrollView {
-            VStack(spacing: 16) {
-                HStack(spacing: 12) {
+            VStack(spacing: ZK.spacing) {
+                HStack(spacing: ZK.spacing) {
                     // 无数字分成绩（全是等级制/无成绩）时显示 --，避免 0.0 误读；
                     // 等级制成绩不计入加权平均（GradeMath 已排除）。
                     StatCard(title: "加权平均分",
@@ -583,16 +889,18 @@ struct GradesView: View {
                     StatCard(title: "课程数", value: "\(state.grades.count)")
                 }
                 if state.grades.isEmpty {
-                    Text("暂无成绩数据").foregroundStyle(.secondary).padding(.top, 24)
+                    ZKEmptyCard(icon: "chart.bar",
+                                title: "暂无成绩数据",
+                                subtitle: "教务公布成绩后会显示在这里，下拉可刷新")
                 }
-                LazyVGrid(columns: cardColumns,
-                              spacing: horizontalSizeClass == .regular ? 12 : 16) {
+                LazyVGrid(columns: cardColumns, spacing: ZK.spacing) {
                     ForEach(state.grades) { (grade: Grade) in GradeCard(grade: grade) }
                 }
             }
-            .padding()
+            .padding(ZK.pagePadding)
             .contentWidthLimit()
         }
+        .background(ZK.background)
         .refreshable { await state.refresh() }
     }
 }
@@ -605,23 +913,23 @@ struct GradeCard: View {
             || grade.gradeLevel?.contains("不通过") == true
     }
     var body: some View {
-        HStack {
-            VStack(alignment: .leading) {
-                Text(grade.courseName).font(.headline)
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(grade.courseName).font(.headline).foregroundStyle(ZK.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
                 Text("\(grade.term) · \(String(format: "%.1f", grade.credit)) 学分")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(ZK.textSecondary)
             }
             Spacer()
             // 等级制显示等级名/--，不显示占位 0 分；不及格才标红。
             Text(grade.displayScore)
                 .font(.title3.bold())
-                .foregroundStyle(isFailing ? Color.red : Color.primary)
+                .foregroundStyle(isFailing ? ZK.danger : ZK.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+        .padding(12)
+        .zkCard()
         .accessibilityElement(children: .combine)
     }
 }
@@ -631,119 +939,791 @@ struct StatCard: View {
     var body: some View {
         VStack(spacing: 4) {
             Text(value).font(.title2.bold()).monospacedDigit()
+                .foregroundStyle(ZK.textPrimary)
                 .lineLimit(1).minimumScaleFactor(0.7)
-            Text(title).font(.caption).foregroundStyle(.secondary)
+            Text(title).font(.caption).foregroundStyle(ZK.textSecondary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(maxWidth: .infinity).padding(.vertical, 14)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 14).padding(.horizontal, 6)
+        .zkCard()
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(title)，\(value)")
+    }
+}
+
+/// 分组卡：组标题 + 组内行整体一张 zkCard（更多五分组 / 设置六分类共用，
+/// 不用 Form，避免截图空白与系统列表样式漂移）。
+private struct ZKGroupCard<Content: View>: View {
+    let title: String
+    @ViewBuilder let content: () -> Content
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.subheadline.bold()).foregroundStyle(ZK.textSecondary)
+                .padding(.horizontal, 4)
+            VStack(spacing: 0) {
+                content()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14).padding(.vertical, 4)
+            .zkCard()
+        }
+    }
+}
+
+private struct ZKRowDivider: View {
+    var body: some View {
+        Rectangle().fill(ZK.separator).frame(height: 0.5)
+            .padding(.leading, 52)
+            .padding(.vertical, 2)
+    }
+}
+
+private struct ZKRowIcon: View {
+    let icon: String
+    var color: Color = ZK.primary
+    var body: some View {
+        Image(systemName: icon)
+            .font(.body).foregroundStyle(color)
+            .frame(width: 36, height: 36)
+            .background(color.opacity(0.12),
+                        in: RoundedRectangle(cornerRadius: ZK.radiusSmall))
+            .accessibilityHidden(true)
+    }
+}
+
+/// 可点击导航行：点击必须真实跳转（回调或 sheet），不做假入口。
+private struct ZKNavRow: View {
+    let icon: String
+    let title: String
+    var subtitle: String? = nil
+    var value: String? = nil
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                ZKRowIcon(icon: icon)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.body).foregroundStyle(ZK.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let subtitle {
+                        Text(subtitle).font(.caption).foregroundStyle(ZK.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Spacer()
+                if let value {
+                    Text(value).font(.subheadline).foregroundStyle(ZK.textSecondary)
+                        .monospacedDigit()
+                }
+                Image(systemName: "chevron.right")
+                    .font(.caption.bold()).foregroundStyle(ZK.textSecondary)
+                    .accessibilityHidden(true)
+            }
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel([title, subtitle, value].compactMap { $0 }.joined(separator: "，"))
+    }
+}
+
+/// 未移植行：如实标注「暂不可用」，无箭头、不可点击，不假装能进。
+private struct ZKUnavailableRow: View {
+    let icon: String
+    let title: String
+    var subtitle: String = "iOS 版尚未移植"
+    var body: some View {
+        HStack(spacing: 12) {
+            ZKRowIcon(icon: icon, color: ZK.textSecondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.body).foregroundStyle(ZK.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(subtitle).font(.caption).foregroundStyle(ZK.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+            Text("暂不可用")
+                .font(.caption.bold()).foregroundStyle(ZK.textSecondary)
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .background(ZK.cardElevated, in: Capsule())
+        }
+        .padding(.vertical, 8)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(title)，暂不可用，\(subtitle)")
+    }
+}
+
+/// 纯信息行（不可点击）：版本、状态等如实展示。
+private struct ZKInfoRow: View {
+    var icon: String? = nil
+    let title: String
+    var subtitle: String? = nil
+    var value: String? = nil
+    var valueColor: Color = ZK.textSecondary
+    var body: some View {
+        HStack(spacing: 12) {
+            if let icon { ZKRowIcon(icon: icon) }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.body).foregroundStyle(ZK.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let subtitle {
+                    Text(subtitle).font(.caption).foregroundStyle(ZK.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer()
+            if let value {
+                Text(value).font(.subheadline).foregroundStyle(valueColor)
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.vertical, 8)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// 更多抽屉的 sheet 目的地（无 onNavigate 回调时内嵌展示，保证可用）。
+private enum MoreDestination: String, Identifiable {
+    case exams, grades, freerooms, settings
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .exams: return "考试安排"
+        case .grades: return "成绩概览"
+        case .freerooms: return "空闲教室"
+        case .settings: return "设置"
+        }
     }
 }
 
 struct MoreView: View {
     @EnvironmentObject var state: AppState
     @Binding var showLogin: Bool
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var notificationStatus: UNAuthorizationStatus = .notDetermined
-    @State private var endpointText: String = AcademicEndpoint.customBase ?? ""
-    @State private var endpointMessage: String?
+    /// 组内行真实跳转回调（父级接线）：字符串为 exams / grades / freerooms / settings。
+    /// 无回调时考试/成绩/空闲教室/设置用 sheet 内嵌展示，保证入口可用、不假跳转。
+    var onNavigate: ((String) -> Void)? = nil
+    @State private var sheetDestination: MoreDestination?
+    @State private var sheetShowLogin = false
 
-    private var versionText: String {
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
-        switch (version, build) {
-        case let (version?, build?) where !version.isEmpty && !build.isEmpty:
-            return "iOS \(version)（\(build)）"
-        case let (version?, _) where !version.isEmpty:
-            return "iOS \(version)"
-        default:
-            return "--"
+    private var upcomingExams: [Exam] {
+        state.exams.filter { $0.date >= Date() }.sorted { $0.date < $1.date }
+    }
+    private var currentWeek: Int { CourseSchedule.currentWeek() }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: ZK.spacing) {
+                avatarHeader
+                commonGroup
+                chaoxingGroup
+                growthGroup
+                campusGroup
+                settingsGroup
+            }
+            .padding(ZK.pagePadding)
+            .contentWidthLimit()
+        }
+        .background(ZK.background)
+        .refreshable { await state.refresh() }
+        .sheet(item: $sheetDestination) { destination in
+            NavigationStack {
+                Group {
+                    switch destination {
+                    case .exams: ExamsView(showLogin: $sheetShowLogin)
+                    case .grades: GradesView(showLogin: $sheetShowLogin)
+                    case .freerooms: FreeRoomsView(showLogin: $sheetShowLogin)
+                    case .settings: SettingsView(showLogin: $sheetShowLogin)
+                    }
+                }
+                .navigationTitle(destination.title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("完成") { sheetDestination = nil }
+                    }
+                }
+            }
+            .environmentObject(state)
+            // sheet 内再弹登录页（嵌套 sheet），不与父级登录 sheet 抢呈现。
+            .sheet(isPresented: $sheetShowLogin) {
+                LoginView().environmentObject(state)
+            }
+        }
+    }
+
+    private func navigate(_ key: String) {
+        // 考试/设置无对应底栏页，走 sheet 内嵌；其余交父级切 tab。
+        if let onNavigate, key != "exams", key != "settings" {
+            onNavigate(key)
+        } else if let destination = MoreDestination(rawValue: key) {
+            sheetDestination = destination
+        }
+    }
+
+    private var avatarHeader: some View {
+        HStack(spacing: 14) {
+            ZStack {
+                Circle()
+                    .fill(LinearGradient(colors: [ZK.primary, ZK.primaryDark],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .frame(width: 56, height: 56)
+                Image(systemName: state.isLoggedIn ? "graduationcap.fill" : "person.fill")
+                    .font(.title2).foregroundStyle(.white)
+                    .accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(state.isLoggedIn
+                     ? (state.username.isEmpty ? "已登录教务" : state.username)
+                     : "未登录教务")
+                    .font(.headline).foregroundStyle(ZK.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(state.isLoggedIn ? ZK.success : ZK.textSecondary)
+                        .frame(width: 8, height: 8)
+                        .accessibilityHidden(true)
+                    Text(loginStatusText)
+                        .font(.caption).foregroundStyle(ZK.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if !state.isLoggedIn && state.hasSavedCredentials {
+                    // 退出只清登录态、凭据保留（G4），如实告知可解锁登录。
+                    Text("已保留登录凭据，可在登录页用\(BiometricAuth.kindName)或设备密码解锁登录")
+                        .font(.caption).foregroundStyle(ZK.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer()
+            if state.isLoggedIn {
+                Button {
+                    Task { await state.refresh() }
+                } label: {
+                    Group {
+                        if state.isLoading {
+                            ProgressView()
+                        } else {
+                            Image(systemName: "arrow.clockwise").foregroundStyle(ZK.primary)
+                        }
+                    }
+                    .frame(width: 40, height: 40)
+                    .background(ZK.primary.opacity(0.12), in: Circle())
+                }
+                .disabled(state.isLoading)
+                .accessibilityLabel("刷新教务数据")
+            } else {
+                Button("登录教务") { showLogin = true }
+                    .buttonStyle(.borderedProminent)
+                    .tint(ZK.primary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .zkCard()
+        .accessibilityElement(children: .contain)
+    }
+
+    private var loginStatusText: String {
+        if state.isLoggedIn {
+            if let updatedAt = state.updatedAt {
+                return "已登录 · 更新于 \(ZKDateFormat.time(updatedAt))"
+            }
+            return "已登录 · 尚未更新"
+        }
+        return "登录后查看课表、成绩、考试与空闲教室"
+    }
+
+    private var commonGroup: some View {
+        ZKGroupCard(title: "常用") {
+            ZKNavRow(icon: "doc.text",
+                     title: "考试安排",
+                     subtitle: examsSubtitle,
+                     value: state.isLoggedIn ? "\(upcomingExams.count) 场" : nil) {
+                navigate("exams")
+            }
+            ZKRowDivider()
+            ZKNavRow(icon: "building.2",
+                     title: "空闲教室",
+                     subtitle: freeRoomsSubtitle,
+                     value: state.isLoggedIn ? "\(state.freeRooms.count) 间" : nil) {
+                navigate("freerooms")
+            }
+        }
+    }
+
+    private var examsSubtitle: String {
+        guard state.isLoggedIn else { return "登录后查看考试倒计时与座位号" }
+        guard let exam = upcomingExams.first else { return "暂无未考考试" }
+        return "最近一场 \(ZKDateFormat.countdownText(for: exam)) · \(exam.courseName)"
+    }
+
+    private var freeRoomsSubtitle: String {
+        guard state.isLoggedIn else { return "登录后查看今日空闲教室" }
+        if state.freeRooms.isEmpty { return "暂无数据，下拉刷新后查看" }
+        return "今日节次口径空闲，非全天；按教学楼查看"
+    }
+
+    private var chaoxingGroup: some View {
+        ZKGroupCard(title: "学习通") {
+            ZKUnavailableRow(icon: "list.clipboard", title: "学习通作业")
+            ZKRowDivider()
+            ZKUnavailableRow(icon: "bell", title: "学习通通知")
+        }
+    }
+
+    private var growthGroup: some View {
+        ZKGroupCard(title: "成长与工具") {
+            ZKNavRow(icon: "chart.bar",
+                     title: "成绩概览",
+                     subtitle: gradesSubtitle) {
+                navigate("grades")
+            }
+            ZKRowDivider()
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 12) {
+                    ZKRowIcon(icon: "calendar")
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("学期进度").font(.body).foregroundStyle(ZK.textPrimary)
+                        Text(currentWeek > 0
+                             ? "当前第 \(currentWeek) 周 · 共 24 周（按开学第一周周一推算）"
+                             : "当前教学周未知 · 共 24 周（按开学第一周周一推算）")
+                            .font(.caption).foregroundStyle(ZK.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer()
+                    if currentWeek > 0 {
+                        Text("\(Int((Double(min(currentWeek, 24)) / 24 * 100).rounded()))%")
+                            .font(.subheadline.bold()).foregroundStyle(ZK.primary)
+                            .monospacedDigit()
+                    }
+                }
+                ProgressView(value: Double(min(max(currentWeek, 0), 24)), total: 24)
+                    .tint(ZK.primary)
+                    .padding(.leading, 48)
+            }
+            .padding(.vertical, 8)
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    private var gradesSubtitle: String {
+        guard state.isLoggedIn else { return "登录后查看加权平均与已修学分" }
+        guard state.grades.contains(where: { $0.numericScore != nil }) else {
+            return state.grades.isEmpty ? "暂无成绩数据" : "暂无数字分成绩"
+        }
+        let credit = state.grades.reduce(0) { $0 + $1.credit }
+        return "加权平均 \(String(format: "%.1f", state.gpa)) · 已修 \(String(format: "%.1f", credit)) 学分"
+    }
+
+    private var campusGroup: some View {
+        ZKGroupCard(title: "校园服务") {
+            ZKUnavailableRow(icon: "lightbulb", title: "照明电费")
+            ZKRowDivider()
+            ZKUnavailableRow(icon: "snowflake", title: "空调电费")
+            ZKRowDivider()
+            ZKUnavailableRow(icon: "qrcode", title: "乐校通")
+        }
+    }
+
+    private var settingsGroup: some View {
+        ZKGroupCard(title: "设置与关于") {
+            ZKNavRow(icon: "gearshape",
+                     title: "设置",
+                     subtitle: "外观、提醒、账号与安全、教务与数据、学习通与校园、关于") {
+                navigate("settings")
+            }
+            ZKRowDivider()
+            ZKInfoRow(icon: "info.circle", title: "关于知课",
+                      subtitle: "与安卓版独立开发；数据直连学校教务系统，只保存在本机",
+                      value: ZKInfo.versionText)
+        }
+    }
+}
+
+/// 考试独立页：倒计时分组（未考按近远分段、已考单独分段）、座位号、
+/// 提前天数设置。showLogin 可选：父级传绑定则用父级登录页，
+/// 不传（如 sheet 内嵌）则本页自带登录 sheet，保证两种接法都可用。
+struct ExamsView: View {
+    @EnvironmentObject var state: AppState
+    var showLogin: Binding<Bool>? = nil
+    @State private var localShowLogin = false
+    /// 0 = 未考，1 = 已考。
+    @State private var segment = 0
+
+    private var upcomingExams: [Exam] {
+        state.exams.filter { $0.date >= Date() }.sorted { $0.date < $1.date }
+    }
+    private var pastExams: [Exam] {
+        state.exams.filter { $0.date < Date() }.sorted { $0.date > $1.date }
+    }
+
+    private struct ExamBucket: Identifiable {
+        let title: String
+        let exams: [Exam]
+        var id: String { title }
+    }
+
+    /// 未考按倒计时远近分组，组内仍按时间从近到远。
+    private var upcomingBuckets: [ExamBucket] {
+        let definitions: [(String, (Int) -> Bool)] = [
+            ("今天及明天", { $0 <= 1 }),
+            ("2-7 天内", { (2...7).contains($0) }),
+            ("8-30 天内", { (8...30).contains($0) }),
+            ("30 天后", { $0 > 30 })
+        ]
+        return definitions.compactMap { title, matches in
+            let exams = upcomingExams.filter { matches(ZKDateFormat.daysUntil($0.date)) }
+            return exams.isEmpty ? nil : ExamBucket(title: title, exams: exams)
         }
     }
 
     var body: some View {
-        Form {
-            Section("账号") {
-                if state.isLoggedIn {
-                    LabeledContent("学号", value: state.username)
-                    Button("退出登录", role: .destructive) { state.logout() }
+        Group {
+            if !state.isLoggedIn {
+                LoginGuideView { requestLogin() }
+            } else {
+                examsBody
+            }
+        }
+        .sheet(isPresented: $localShowLogin) {
+            LoginView().environmentObject(state)
+        }
+    }
+
+    private func requestLogin() {
+        if let showLogin {
+            showLogin.wrappedValue = true
+        } else {
+            localShowLogin = true
+        }
+    }
+
+    private var examsBody: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: ZK.spacing) {
+                HStack(spacing: ZK.spacing) {
+                    StatCard(title: "未考场次", value: "\(upcomingExams.count) 场")
+                    StatCard(title: "最近一场",
+                             value: upcomingExams.first.map { ZKDateFormat.countdownText(for: $0) } ?? "暂无")
+                    StatCard(title: "已考场次", value: "\(pastExams.count) 场")
+                }
+                reminderCard
+                Picker("考试状态", selection: $segment) {
+                    Text("未考 \(upcomingExams.count)").tag(0)
+                    Text("已考 \(pastExams.count)").tag(1)
+                }
+                .pickerStyle(.segmented)
+                if segment == 0 {
+                    upcomingList
                 } else {
-                    Button("登录教务") { showLogin = true }
-                    if state.hasSavedCredentials {
-                        // 退出只清登录态、凭据保留（G4），如实告知可解锁登录。
-                        Text("已保留登录凭据，可在登录页用\(BiometricAuth.kindName)或设备密码解锁登录")
-                            .font(.footnote).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                    pastList
+                }
+            }
+            .padding(ZK.pagePadding)
+            .contentWidthLimit()
+            .animation(ZK.spring, value: segment)
+        }
+        .background(ZK.background)
+        .refreshable { await state.refresh() }
+    }
+
+    private var reminderCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                ZKRowIcon(icon: "bell.badge")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("考试提醒提前天数").font(.body).foregroundStyle(ZK.textPrimary)
+                    Text(state.examReminderDays == 0
+                         ? "考试当天同一时刻提醒"
+                         : "提前 \(state.examReminderDays) 天")
+                        .font(.caption).foregroundStyle(ZK.textSecondary)
+                        .monospacedDigit()
+                }
+                Spacer()
+                Stepper("考试提醒提前天数",
+                        value: $state.examReminderDays, in: 0...7)
+                    .labelsHidden()
+                    .accessibilityLabel("考试提醒提前天数，当前提前 \(state.examReminderDays) 天")
+            }
+            // 如实说明排期条件（与 AppState.rescheduleExamReminders 一致）：
+            // 已登录且通知已授权才排本地提醒，未授权只存设置不假装已排。
+            Text("改动后自动按新提前天数重排本地考试提醒（最近 20 场）。需已登录且通知权限已开启；未授权时只保存设置、不排期，可在「设置 → 提醒」申请权限。")
+                .font(.caption).foregroundStyle(ZK.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .zkCard()
+    }
+
+    @ViewBuilder
+    private var upcomingList: some View {
+        if upcomingExams.isEmpty {
+            ZKEmptyCard(icon: "doc.text.magnifyingglass",
+                        title: "暂无未考考试",
+                        subtitle: "教务公布考试安排后会按倒计时分组显示在这里")
+        } else {
+            ForEach(upcomingBuckets) { bucket in
+                ZKSectionHeader(title: bucket.title,
+                                trailing: "\(bucket.exams.count) 场")
+                ForEach(bucket.exams) { (exam: Exam) in ExamCard(exam: exam) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var pastList: some View {
+        if pastExams.isEmpty {
+            ZKEmptyCard(icon: "checkmark.circle",
+                        title: "暂无已考考试",
+                        subtitle: "考完的考试会按时间从近到远显示在这里")
+        } else {
+            ForEach(pastExams) { (exam: Exam) in
+                ExamCard(exam: exam).opacity(0.75)
+            }
+        }
+    }
+}
+
+/// 设置页六分类框架：外观 / 提醒 / 账号与安全 / 教务与数据 /
+/// 学习通与校园 / 关于。原 MoreView 的全部真实逻辑（通知权限复核、
+/// 教务地址保存、退出保留凭据、解锁登录、提前量重排等）迁入此处，不丢功能。
+/// showLogin 可选，口径同 ExamsView。
+struct SettingsView: View {
+    @EnvironmentObject var state: AppState
+    var showLogin: Binding<Bool>? = nil
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var localShowLogin = false
+    @State private var notificationStatus: UNAuthorizationStatus = .notDetermined
+    @State private var endpointText: String = AcademicEndpoint.customBase ?? ""
+    @State private var endpointMessage: String?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: ZK.spacing) {
+                appearanceGroup
+                reminderGroup
+                accountGroup
+                dataGroup
+                chaoxingCampusGroup
+                aboutGroup
+            }
+            .padding(ZK.pagePadding)
+            .contentWidthLimit()
+        }
+        .background(ZK.background)
+        .refreshable { await state.refresh() }
+        .sheet(isPresented: $localShowLogin) {
+            LoginView().environmentObject(state)
+        }
+        .task { notificationStatus = await state.reconcileNotificationPermission() }
+        // 回前台复核权限（G9）：从系统设置回来，权限行与提醒开关立即对齐。
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                Task { notificationStatus = await state.reconcileNotificationPermission() }
+            }
+        }
+    }
+
+    private func requestLogin() {
+        if let showLogin {
+            showLogin.wrappedValue = true
+        } else {
+            localShowLogin = true
+        }
+    }
+
+    // MARK: 外观
+
+    private var appearanceGroup: some View {
+        ZKGroupCard(title: "外观") {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("深浅模式").font(.body).foregroundStyle(ZK.textPrimary)
+                Picker("深浅模式", selection: $state.appearance) {
+                    Text("跟随系统").tag("system")
+                    Text("浅色").tag("light")
+                    Text("深色").tag("dark")
+                }
+                .pickerStyle(.segmented)
+                .accessibilityLabel("深浅模式")
+            }
+            .padding(.vertical, 8)
+            ZKRowDivider()
+            VStack(alignment: .leading, spacing: 8) {
+                Text("底栏样式").font(.body).foregroundStyle(ZK.textPrimary)
+                Picker("底栏样式", selection: $state.barStyle) {
+                    Text("液态玻璃").tag("glass")
+                    Text("毛玻璃").tag("blur")
+                }
+                .pickerStyle(.segmented)
+                .accessibilityLabel("底栏样式")
+            }
+            .padding(.vertical, 8)
+            ZKRowDivider()
+            ZKToggleRow(title: "震动反馈",
+                        subtitle: "点击与切换时轻震",
+                        isOn: $state.hapticsEnabled)
+            ZKRowDivider()
+            ZKToggleRow(title: "弹动效果",
+                        subtitle: "页面与按钮的弹性过渡",
+                        isOn: $state.bounceEnabled)
+        }
+    }
+
+    // MARK: 提醒
+
+    private var reminderGroup: some View {
+        ZKGroupCard(title: "提醒") {
+            // 开关状态以服务层结果为准：申请权限被拒时 setClassReminder 不会置为开启，
+            // 开关如实保持关闭，不做假开启。
+            ZKToggleRow(title: "上课提醒",
+                        subtitle: "上课前本地通知提醒",
+                        isOn: Binding(
+                            get: { state.classReminder },
+                            set: { on in Task { await state.setClassReminder(on) } }
+                        ))
+            ZKRowDivider()
+            ZKToggleRow(title: "锁屏/灵动岛上课进度",
+                        subtitle: "灵动岛仅 iPhone 14 Pro 及以上机型显示，其余机型与 iPad 在锁屏显示",
+                        isOn: $state.liveActivity)
+            ZKRowDivider()
+            ZKInfoRow(title: "实时活动",
+                      value: LiveActivityManager.isEnabledBySystem ? "系统已开启" : "系统已关闭",
+                      valueColor: LiveActivityManager.isEnabledBySystem ? ZK.success : ZK.warning)
+            if !LiveActivityManager.isEnabledBySystem {
+                settingsButton(title: "去系统设置开启实时活动", icon: "gear") {
+                    NotificationManager.openSystemSettings()
+                }
+            }
+            ZKRowDivider()
+            ZKStepperRow(title: "上课提前提醒",
+                         valueText: "提前 \(state.reminderMinutes) 分钟",
+                         value: $state.reminderMinutes, range: 0...60, step: 5)
+                .onChange(of: state.reminderMinutes) { _, _ in
+                    // 提前量变了，已排的提醒要按新提前量重排
+                    // （服务层 didSet 也会重排，这里显式再排一次确保生效）。
+                    if state.classReminder {
+                        Task { await state.rescheduleClassReminders() }
+                    }
+                }
+            ZKRowDivider()
+            ZKStepperRow(title: "考试提前提醒",
+                         valueText: state.examReminderDays == 0
+                             ? "考试当天同一时刻"
+                             : "提前 \(state.examReminderDays) 天",
+                         value: $state.examReminderDays, range: 0...7, step: 1)
+            Text("考试提前天数改动后自动重排本地考试提醒；需已登录且通知权限已开启，未授权时只保存设置、不排期。开启上课提醒时会申请系统通知权限，若被拒绝开关会保持关闭。")
+                .font(.caption).foregroundStyle(ZK.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, 6)
+            ZKRowDivider()
+            ZKInfoRow(title: "通知权限",
+                      value: NotificationManager.statusText(notificationStatus),
+                      valueColor: notificationStatus == .denied ? ZK.warning : ZK.textSecondary)
+            if notificationStatus == .denied {
+                settingsButton(title: "去系统设置开启通知", icon: "bell") {
+                    NotificationManager.openSystemSettings()
+                }
+            } else if notificationStatus == .notDetermined {
+                settingsButton(title: "申请通知权限", icon: "bell.badge") {
+                    Task {
+                        _ = await NotificationManager.requestAuthorization()
+                        notificationStatus = await state.reconcileNotificationPermission()
                     }
                 }
             }
-            Section {
-                // 开关状态以服务层结果为准：申请权限被拒时 setClassReminder 不会置为开启，
-                // 开关如实保持关闭，不做假开启。
-                Toggle("上课提醒", isOn: Binding(
-                    get: { state.classReminder },
-                    set: { on in Task { await state.setClassReminder(on) } }
-                ))
-                Toggle("锁屏/灵动岛上课进度", isOn: $state.liveActivity)
-                LabeledContent("实时活动", value: LiveActivityManager.isEnabledBySystem ? "系统已开启" : "系统已关闭")
-                if !LiveActivityManager.isEnabledBySystem {
-                    Button("去系统设置开启实时活动") { NotificationManager.openSystemSettings() }
+        }
+    }
+
+    // MARK: 账号与安全
+
+    private var accountGroup: some View {
+        ZKGroupCard(title: "账号与安全") {
+            if state.isLoggedIn {
+                ZKInfoRow(icon: "person.crop.circle", title: "学号",
+                          subtitle: "已登录教务",
+                          value: state.username.isEmpty ? "--" : state.username,
+                          valueColor: ZK.textPrimary)
+            } else {
+                ZKInfoRow(icon: "person.crop.circle", title: "学号",
+                          subtitle: "尚未登录教务",
+                          value: "未登录")
+                settingsButton(title: "登录教务", icon: "arrow.right.circle") {
+                    requestLogin()
                 }
-                LabeledContent("通知权限", value: NotificationManager.statusText(notificationStatus))
-                if notificationStatus == .denied {
-                    Button("去系统设置开启通知") { NotificationManager.openSystemSettings() }
-                } else if notificationStatus == .notDetermined {
-                    Button("申请通知权限") {
-                        Task {
-                            _ = await NotificationManager.requestAuthorization()
-                            notificationStatus = await state.reconcileNotificationPermission()
+                if state.hasSavedCredentials {
+                    Text("已保留登录凭据，可在登录页用\(BiometricAuth.kindName)或设备密码解锁登录")
+                        .font(.caption).foregroundStyle(ZK.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.vertical, 6)
+                }
+            }
+            ZKRowDivider()
+            // 解锁登录含设备密码回退（G14）：生物识别不可用但设备密码可用时
+            // 仍可解锁；两者皆无才如实显示关闭并禁用，不假装可用。
+            ZKToggleRow(title: "解锁登录（\(BiometricAuth.kindName) / 设备密码）",
+                        subtitle: biometricSubtitle,
+                        isOn: Binding(
+                            get: { BiometricAuth.canUnlock && state.biometricLogin },
+                            set: { state.biometricLogin = $0 }
+                        ),
+                        disabled: !BiometricAuth.canUnlock)
+            if state.isLoggedIn {
+                ZKRowDivider()
+                Button(role: .destructive) {
+                    state.logout()
+                } label: {
+                    HStack(spacing: 12) {
+                        ZKRowIcon(icon: "rectangle.portrait.and.arrow.right", color: ZK.danger)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("退出登录").font(.body).foregroundStyle(ZK.danger)
+                            Text("只清登录态与本机数据，保留登录凭据供下次解锁登录")
+                                .font(.caption).foregroundStyle(ZK.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
+                        Spacer()
                     }
+                    .padding(.vertical, 8)
+                    .contentShape(Rectangle())
                 }
-                if let shareOK = state.widgetShareOK {
-                    LabeledContent("小组件数据共享", value: shareOK ? "正常" : "失败（签名可能未含 App Group）")
-                }
-                Stepper("提前 \(state.reminderMinutes) 分钟",
-                        value: $state.reminderMinutes, in: 0...60, step: 5)
-                    .onChange(of: state.reminderMinutes) { _, _ in
-                        // 提前量变了，已排的提醒要按新提前量重排
-                        // （服务层 didSet 也会重排，这里显式再排一次确保生效）。
-                        if state.classReminder {
-                            Task { await state.rescheduleClassReminders() }
-                        }
-                    }
-            } header: {
-                Text("提醒")
-            } footer: {
-                Text("开启时会申请系统通知权限；若被拒绝，开关会保持关闭。灵动岛仅 iPhone 14 Pro 及以上机型显示，其余机型与 iPad 在锁屏显示。")
+                .buttonStyle(.plain)
+                .accessibilityLabel("退出登录，保留登录凭据")
             }
-            Section {
-                // 解锁登录含设备密码回退（G14）：生物识别不可用但设备密码可用时
-                // 仍可解锁；两者皆无才如实显示关闭并禁用，不假装可用。
-                Toggle("解锁登录（\(BiometricAuth.kindName) / 设备密码）", isOn: Binding(
-                    get: { BiometricAuth.canUnlock && state.biometricLogin },
-                    set: { state.biometricLogin = $0 }
-                ))
-                .disabled(!BiometricAuth.canUnlock)
-            } header: {
-                Text("安全")
-            } footer: {
-                if !BiometricAuth.canUnlock {
-                    Text(BiometricAuth.status.message)
-                } else if !state.hasSavedCredentials {
-                    Text("尚未保存登录凭据，登录一次后才能用\(BiometricAuth.kindName)或设备密码解锁登录。退出登录不会清除凭据。")
-                } else if !BiometricAuth.isAvailable {
-                    Text("生物识别暂不可用时，可用设备密码解锁登录。退出登录不会清除凭据。")
-                } else {
-                    Text("\(BiometricAuth.kindName)验证失败时可改用设备密码解锁登录。退出登录不会清除凭据。")
-                }
-            }
-            Section {
+        }
+    }
+
+    private var biometricSubtitle: String {
+        if !BiometricAuth.canUnlock {
+            return BiometricAuth.status.message
+        } else if !state.hasSavedCredentials {
+            return "尚未保存登录凭据，登录一次后才能用\(BiometricAuth.kindName)或设备密码解锁登录。退出登录不会清除凭据。"
+        } else if !BiometricAuth.isAvailable {
+            return "生物识别暂不可用时，可用设备密码解锁登录。退出登录不会清除凭据。"
+        } else {
+            return "\(BiometricAuth.kindName)验证失败时可改用设备密码解锁登录。退出登录不会清除凭据。"
+        }
+    }
+
+    // MARK: 教务与数据
+
+    private var dataGroup: some View {
+        ZKGroupCard(title: "教务与数据") {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("教务地址").font(.body).foregroundStyle(ZK.textPrimary)
                 TextField("备用地址（留空用默认）", text: $endpointText)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled(true)
                     .keyboardType(.URL)
+                    .foregroundStyle(ZK.textPrimary)
+                    .padding(.horizontal, 12).padding(.vertical, 10)
+                    .background(ZK.cardElevated,
+                                in: RoundedRectangle(cornerRadius: ZK.radiusSmall))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: ZK.radiusSmall)
+                            .stroke(ZK.separator, lineWidth: 0.5)
+                    }
                 Button("保存教务地址") {
                     if endpointText.trimmingCharacters(in: .whitespaces).isEmpty {
                         AcademicEndpoint.setCustomBase(nil)
@@ -756,28 +1736,167 @@ struct MoreView: View {
                         endpointMessage = "地址无效，请填写 http:// 或 https:// 开头的完整地址"
                     }
                 }
+                .buttonStyle(.borderedProminent)
+                .tint(ZK.primary)
                 if let endpointMessage {
-                    Text(endpointMessage).font(.footnote).foregroundStyle(.secondary)
+                    Text(endpointMessage).font(.footnote).foregroundStyle(ZK.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-            } header: {
-                Text("教务地址")
-            } footer: {
                 Text("留空时使用\(AcademicEndpoint.defaultDisplayName)，具体地址不在此展示。学校更换地址时可填新地址（建议 HTTPS 域名）；明文 HTTP 仅默认地址被系统放行，自定义 HTTP 地址可能被系统拦截。")
+                    .font(.caption).foregroundStyle(ZK.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Section("关于") {
-                LabeledContent("版本", value: versionText)
-                Text("与安卓版独立开发；数据直连学校教务系统，只保存在本机。")
-                    .font(.footnote).foregroundStyle(.secondary)
+            .padding(.vertical, 8)
+            ZKRowDivider()
+            ZKToggleRow(title: "自动同步",
+                        subtitle: "使用中每 3 分钟同步教务，派生页面/小组件/提醒跟随更新",
+                        isOn: $state.autoSyncEnabled)
+            ZKRowDivider()
+            ZKInfoRow(icon: "clock", title: "数据更新于",
+                      value: updatedText,
+                      valueColor: ZK.textPrimary)
+            ZKRowDivider()
+            ZKInfoRow(icon: "square.grid.2x2", title: "小组件数据共享",
+                      subtitle: "桌面小组件读取的课表共享状态",
+                      value: widgetShareText,
+                      valueColor: widgetShareColor)
+            ZKRowDivider()
+            settingsButton(title: state.isLoading ? "刷新中…" : "刷新教务数据",
+                           icon: "arrow.clockwise",
+                           disabled: !state.isLoggedIn || state.isLoading) {
+                Task { await state.refresh() }
+            }
+            if !state.isLoggedIn {
+                Text("登录后才能刷新教务数据；未登录时不显示本地缓存数据。")
+                    .font(.caption).foregroundStyle(ZK.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, 6)
             }
         }
-        .refreshable { await state.refresh() }
-        .task { notificationStatus = await state.reconcileNotificationPermission() }
-        // 回前台复核权限（G9）：从系统设置回来，权限行与提醒开关立即对齐。
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
-                Task { notificationStatus = await state.reconcileNotificationPermission() }
-            }
+    }
+
+    private var updatedText: String {
+        guard state.isLoggedIn, let updatedAt = state.updatedAt else { return "尚未更新" }
+        return ZKDateFormat.updated(updatedAt)
+    }
+
+    private var widgetShareText: String {
+        switch state.widgetShareOK {
+        case .some(true): return "正常"
+        case .some(false): return "失败（签名可能未含 App Group）"
+        case .none: return "尚未同步"
         }
+    }
+
+    private var widgetShareColor: Color {
+        switch state.widgetShareOK {
+        case .some(true): return ZK.success
+        case .some(false): return ZK.danger
+        case .none: return ZK.textSecondary
+        }
+    }
+
+    // MARK: 学习通与校园
+
+    private var chaoxingCampusGroup: some View {
+        ZKGroupCard(title: "学习通与校园") {
+            ZKUnavailableRow(icon: "list.clipboard", title: "学习通作业")
+            ZKRowDivider()
+            ZKUnavailableRow(icon: "bell", title: "学习通通知")
+            ZKRowDivider()
+            ZKUnavailableRow(icon: "lightbulb", title: "照明电费")
+            ZKRowDivider()
+            ZKUnavailableRow(icon: "snowflake", title: "空调电费")
+            ZKRowDivider()
+            ZKUnavailableRow(icon: "qrcode", title: "乐校通")
+        }
+    }
+
+    // MARK: 关于
+
+    private var aboutGroup: some View {
+        ZKGroupCard(title: "关于") {
+            ZKToggleRow(title: "检查新版本",
+                        subtitle: "发现新版时提示到 SideStore/AltStore 更新（iOS 不能在 App 内覆盖安装）",
+                        isOn: $state.updateCheckEnabled)
+            ZKRowDivider()
+            ZKInfoRow(icon: "info.circle", title: "版本",
+                      value: ZKInfo.versionText, valueColor: ZK.textPrimary)
+            ZKRowDivider()
+            Text("知课 iOS 版与安卓版独立开发；数据直连学校教务系统，只保存在本机，不上传账号密码。")
+                .font(.caption).foregroundStyle(ZK.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, 8)
+        }
+    }
+
+    private func settingsButton(title: String, icon: String,
+                                disabled: Bool = false,
+                                action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                ZKRowIcon(icon: icon, color: disabled ? ZK.textSecondary : ZK.primary)
+                Text(title).font(.body)
+                    .foregroundStyle(disabled ? ZK.textSecondary : ZK.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+            }
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .accessibilityLabel(title)
+    }
+}
+
+/// 设置开关行：标题/说明左、开关右同行显示。
+private struct ZKToggleRow: View {
+    let title: String
+    var subtitle: String? = nil
+    @Binding var isOn: Bool
+    var disabled: Bool = false
+    var body: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.body).foregroundStyle(ZK.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let subtitle {
+                    Text(subtitle).font(.caption).foregroundStyle(ZK.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer()
+            Toggle(title, isOn: $isOn)
+                .labelsHidden()
+                .tint(ZK.primary)
+                .disabled(disabled)
+                .accessibilityLabel(title)
+        }
+        .padding(.vertical, 8)
+    }
+}
+
+/// 设置步进器行：标题/当前值左、步进器右同行显示。
+private struct ZKStepperRow: View {
+    let title: String
+    let valueText: String
+    @Binding var value: Int
+    let range: ClosedRange<Int>
+    var step: Int = 1
+    var body: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.body).foregroundStyle(ZK.textPrimary)
+                Text(valueText).font(.caption).foregroundStyle(ZK.textSecondary)
+                    .monospacedDigit()
+            }
+            Spacer()
+            Stepper(title, value: $value, in: range, step: step)
+                .labelsHidden()
+                .accessibilityLabel("\(title)，\(valueText)")
+        }
+        .padding(.vertical, 8)
     }
 }
 
@@ -844,7 +1963,7 @@ struct LoginView: View {
                 if let loginError = state.loginErrorMessage {
                     Section {
                         Label(loginError, systemImage: "exclamationmark.triangle")
-                            .font(.subheadline).foregroundStyle(.red)
+                            .font(.subheadline).foregroundStyle(ZK.danger)
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityLabel("登录提示：\(loginError)")
                     }
@@ -917,7 +2036,7 @@ struct LoginView: View {
                     }
                 } footer: {
                     VStack(alignment: .leading, spacing: 4) {
-                        if let captchaHint { Text(captchaHint).foregroundStyle(.orange) }
+                        if let captchaHint { Text(captchaHint).foregroundStyle(ZK.warning) }
                         if !BiometricAuth.canUnlock {
                             Text(BiometricAuth.status.message)
                         } else if state.hasSavedCredentials && state.biometricLogin {
@@ -927,6 +2046,9 @@ struct LoginView: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(ZK.background)
+            .tint(ZK.primary)
             .navigationTitle("登录知课")
             .task {
                 if ScreenshotPage.current == .login {

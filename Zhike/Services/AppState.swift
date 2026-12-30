@@ -59,11 +59,74 @@ final class AppState: ObservableObject {
         }
     }
 
+    // 界面骨架设置（第一批）：同为 @Published + didSet 存 defaults，
+    // 非法值回落默认、数值钳制，界面层直接绑定即可真实生效。
+    /// 外观：system（跟随系统）/ light / dark。
+    @Published var appearance: String = "system" {
+        didSet {
+            if !["system", "light", "dark"].contains(appearance) { appearance = "system" }
+            defaults.set(appearance, forKey: Keys.appearance)
+        }
+    }
+    /// 底栏样式：glass（液态玻璃）/ blur（毛玻璃材质）。
+    @Published var barStyle: String = "glass" {
+        didSet {
+            if !["glass", "blur"].contains(barStyle) { barStyle = "glass" }
+            defaults.set(barStyle, forKey: Keys.barStyle)
+        }
+    }
+    /// 点击/切页震动反馈开关。
+    @Published var hapticsEnabled: Bool = true {
+        didSet { defaults.set(hapticsEnabled, forKey: Keys.hapticsEnabled) }
+    }
+    /// 弹动效果开关：关则切页/药丸用平滑过渡不用弹簧。
+    @Published var bounceEnabled: Bool = true {
+        didSet { defaults.set(bounceEnabled, forKey: Keys.bounceEnabled) }
+    }
+    /// 考试提前提醒天数（0...7，0 为考试当天同一时刻）。改动后按新提前量重排。
+    @Published var examReminderDays: Int = 1 {
+        didSet {
+            let clamped = min(max(examReminderDays, 0), 7)
+            if clamped != examReminderDays { examReminderDays = clamped }
+            defaults.set(examReminderDays, forKey: Keys.examReminderDays)
+            // 未登录无考试数据可排，下次登录 refresh 成功后自然排上；
+            // 截图模式不碰真实通知中心。
+            if oldValue != examReminderDays, isLoggedIn, screenshotPage == nil {
+                Task { [weak self] in await self?.rescheduleExamReminders() }
+            }
+        }
+    }
+    /// 应用内更新检查开关（默认开）：启动/回前台节流检查新版本，
+    /// 检查与弹窗逻辑在 UpdateChecker / ContentView，设置页只绑此字段。
+    @Published var updateCheckEnabled: Bool = true {
+        didSet { defaults.set(updateCheckEnabled, forKey: Keys.updateCheckEnabled) }
+    }
+    /// 前台自动同步开关（默认开）：登录后在前台每 3 分钟自动同步教务；
+    /// 关则立即停掉自动同步循环（手动刷新不受影响），开则由 ContentView
+    /// 在前台时重新启动循环（AppState 本身不感知 scenePhase）。
+    @Published var autoSyncEnabled: Bool = true {
+        didSet {
+            defaults.set(autoSyncEnabled, forKey: Keys.autoSyncEnabled)
+            if !autoSyncEnabled { stopAutoSync() }
+        }
+    }
+    /// 教务变动告知文案：refresh 前后 diff 课表/成绩/考试，
+    /// 有新增/变更/减少时写入具体条数，ContentView 弹窗告知；
+    /// 数据已正常写入本地、不需用户确认，弹窗关闭后由界面清 nil。
+    @Published var changeNotice: String?
+
     private enum Keys {
         static let biometricLogin = "zk.biometricLogin"
         static let classReminder = "zk.classReminder"
         static let liveActivity = "zk.liveActivity"
         static let reminderMinutes = "zk.reminderMinutes"
+        static let appearance = "zk.appearance"
+        static let barStyle = "zk.barStyle"
+        static let hapticsEnabled = "zk.hapticsEnabled"
+        static let bounceEnabled = "zk.bounceEnabled"
+        static let examReminderDays = "zk.examReminderDays"
+        static let updateCheckEnabled = "zk.updateCheckEnabled"
+        static let autoSyncEnabled = "zk.autoSyncEnabled"
         static let widgetCourses = "zk.courses"
         static let widgetSuite = "group.com.zhike.app"
         static let cache = "zk.cache.v1"
@@ -103,6 +166,13 @@ final class AppState: ObservableObject {
             classReminder = false
             liveActivity = false
             reminderMinutes = 15
+            appearance = "system"
+            barStyle = "glass"
+            hapticsEnabled = true
+            bounceEnabled = true
+            examReminderDays = 1
+            updateCheckEnabled = true
+            autoSyncEnabled = true
             pendingCache = nil
             username = screenshotPage == .login ? "" : "演示账号"
             return
@@ -117,6 +187,15 @@ final class AppState: ObservableObject {
         classReminder = defaults.object(forKey: Keys.classReminder) as? Bool ?? false
         liveActivity = defaults.object(forKey: Keys.liveActivity) as? Bool ?? true
         reminderMinutes = min(max(defaults.object(forKey: Keys.reminderMinutes) as? Int ?? 15, 0), 60)
+        let savedAppearance = defaults.object(forKey: Keys.appearance) as? String ?? "system"
+        appearance = ["system", "light", "dark"].contains(savedAppearance) ? savedAppearance : "system"
+        let savedBarStyle = defaults.object(forKey: Keys.barStyle) as? String ?? "glass"
+        barStyle = ["glass", "blur"].contains(savedBarStyle) ? savedBarStyle : "glass"
+        hapticsEnabled = defaults.object(forKey: Keys.hapticsEnabled) as? Bool ?? true
+        bounceEnabled = defaults.object(forKey: Keys.bounceEnabled) as? Bool ?? true
+        examReminderDays = min(max(defaults.object(forKey: Keys.examReminderDays) as? Int ?? 1, 0), 7)
+        updateCheckEnabled = defaults.object(forKey: Keys.updateCheckEnabled) as? Bool ?? true
+        autoSyncEnabled = defaults.object(forKey: Keys.autoSyncEnabled) as? Bool ?? true
 
         // 只预填学号、暴露"有已保存凭据"，不自动登录（否则绕过解锁登录）。
         // 缓存只读进 pendingCache 不发布（S2），未登录不渲染上次的课表/成绩/考试。
@@ -216,6 +295,8 @@ final class AppState: ObservableObject {
     func logout() {
         refreshGeneration += 1        // 使进行中的 refresh 结果作废，不回填已清数据
         reminderGeneration += 1
+        stopAutoSync()
+        changeNotice = nil
         isLoggedIn = false
         isLoading = false
         updatedAt = nil
@@ -263,17 +344,48 @@ final class AppState: ObservableObject {
                case .loginFailed = academicError { sessionExpired = true }
             failures.append("\(domain)：\(error.localizedDescription)")
         }
+        // 单数据层：courses/grades/exams/freeRooms 这组 @Published 数组是全 App
+        // 唯一数据源，各页派生视图、小组件共享（shareToWidget）、上课/考试提醒
+        // 重排都从这里读；refresh 只往这里写一次，派生跟随自动成立，
+        // 不允许各页再维护自己的数据副本。
+        // 变动告知：抓取前留旧值快照，逐域 diff（新增/变更/减少计数）。
+        // 异常缩减隔离：课表/成绩/考试某域抓回为空且旧数据非空，判定教务
+        // 异常（真删光一学期课表/成绩不合常理），保留旧数据不写入并记
+        // failure 提示，其余域照常更新；空闲教室本就可能全满为空，不适用。
+        let oldCourses = courses, oldGrades = grades, oldExams = exams
+        var changeParts: [String] = []
         do { let value = try await service.fetchCourses()
              guard generation == refreshGeneration else { return }
-             courses = value; succeeded += 1
+             if value.isEmpty, !oldCourses.isEmpty {
+                 failures.append("课表：教务返回为空，疑似异常，已保留本地课表（原 \(oldCourses.count) 条），未被空数据覆盖")
+             } else {
+                 if let part = Self.changeSummary(label: "课表", old: oldCourses, new: value) {
+                     changeParts.append(part)
+                 }
+                 courses = value; succeeded += 1
+             }
         } catch { note("课表", error) }
         do { let value = try await service.fetchGrades()
              guard generation == refreshGeneration else { return }
-             grades = value; succeeded += 1
+             if value.isEmpty, !oldGrades.isEmpty {
+                 failures.append("成绩：教务返回为空，疑似异常，已保留本地成绩（原 \(oldGrades.count) 条），未被空数据覆盖")
+             } else {
+                 if let part = Self.changeSummary(label: "成绩", old: oldGrades, new: value) {
+                     changeParts.append(part)
+                 }
+                 grades = value; succeeded += 1
+             }
         } catch { note("成绩", error) }
         do { let value = try await service.fetchExams()
              guard generation == refreshGeneration else { return }
-             exams = value; succeeded += 1
+             if value.isEmpty, !oldExams.isEmpty {
+                 failures.append("考试：教务返回为空，疑似异常，已保留本地考试（原 \(oldExams.count) 条），未被空数据覆盖")
+             } else {
+                 if let part = Self.changeSummary(label: "考试", old: oldExams, new: value) {
+                     changeParts.append(part)
+                 }
+                 exams = value; succeeded += 1
+             }
         } catch { note("考试", error) }
         do { let value = try await service.fetchFreeRooms()
              guard generation == refreshGeneration else { return }
@@ -294,7 +406,15 @@ final class AppState: ObservableObject {
                     Task { await LiveActivityManager.startOrUpdate(courses: courses) }
                 }
                 await rescheduleClassReminders()
+                // 考试提醒随刷新重排（内部自查授权，未授权不排不假装）。
+                await rescheduleExamReminders()
             }
+        }
+        // 变动告知：数据已正常写入本地（上面逐域赋值 + saveCache），
+        // 只弹窗告知具体条数、不需用户确认；会话失效时数据随即清理，不告知。
+        if !sessionExpired, !changeParts.isEmpty {
+            changeNotice = "教务数据有变动：\n" + changeParts.joined(separator: "\n")
+                + "\n已自动写入本地，无需确认。"
         }
         if sessionExpired {
             // 会话失效（G5）：落回未登录态（各页随即只显示登录引导、不渲染
@@ -307,6 +427,8 @@ final class AppState: ObservableObject {
             courses = []; grades = []; exams = []; freeRooms = []
             updatedAt = nil
             isLoggedIn = false
+            stopAutoSync()
+            changeNotice = nil
             reminderGeneration += 1
             Task { await LiveActivityManager.endAll() }
             clearWidgetShared()
@@ -319,6 +441,65 @@ final class AppState: ObservableObject {
                    ? "\n（其余数据已更新，失败部分保留本地缓存；「更新于」未推进）"
                    : "\n（已保留本地缓存）")
         }
+    }
+
+    // MARK: - 前台自动同步与变动 diff
+
+    /// 前台自动同步间隔（3 分钟，与安卓版口径一致）。
+    static let autoSyncInterval: TimeInterval = 3 * 60
+    private var autoSyncTask: Task<Void, Never>?
+
+    /// 启动前台自动同步循环（ContentView 在 scenePhase 变 active 时调用）。
+    /// 未登录/开关关/截图模式不启动；已在跑则不重复启动。
+    /// 循环内每轮再查登录态与开关，登出/关开关后即使没停循环也不会抓数据；
+    /// 正在手动刷新（isLoading）时跳过本轮，与 refresh 的 generation
+    /// 守卫一起防重入，不和手动刷新抢教务串行会话。
+    func startAutoSync() {
+        guard screenshotPage == nil, autoSyncEnabled, isLoggedIn,
+              autoSyncTask == nil else { return }
+        let interval = Self.autoSyncInterval
+        autoSyncTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(
+                    nanoseconds: UInt64(interval * 1_000_000_000))
+                if Task.isCancelled { return }
+                guard let self else { return }
+                guard self.isLoggedIn, self.autoSyncEnabled, !self.isLoading else {
+                    continue
+                }
+                await self.refresh()
+            }
+        }
+    }
+
+    /// 停止自动同步循环（进后台/登出/关开关时调用）；前台恢复时重新启动，
+    /// 间隔从恢复时刻重新计时，不在后台偷跑、不补跑错过的轮次。
+    func stopAutoSync() {
+        autoSyncTask?.cancel()
+        autoSyncTask = nil
+    }
+
+    /// 单域变动摘要（如「成绩新增 1 条、变更 2 条」）；无变动返回 nil。
+    /// 旧数据为空视为首次载入（登录后第一拉），不算变动、不弹窗打扰；
+    /// 按 id 对比：新 id 为新增、同 id 内容不同为变更、旧 id 消失为减少。
+    private static func changeSummary<T: Identifiable & Equatable>(
+        label: String, old: [T], new: [T]
+    ) -> String? where T.ID == String {
+        guard !old.isEmpty else { return nil }
+        // id 重复时保留首条，避免 Dictionary(uniqueKeysWithValues:) 崩溃。
+        let oldByID = Dictionary(old.map { ($0.id, $0) },
+                                 uniquingKeysWith: { first, _ in first })
+        let newByID = Dictionary(new.map { ($0.id, $0) },
+                                 uniquingKeysWith: { first, _ in first })
+        let added = newByID.keys.filter { oldByID[$0] == nil }.count
+        let changed = newByID.filter { oldByID[$0.key] != nil && oldByID[$0.key] != $0.value }.count
+        let removed = oldByID.keys.filter { newByID[$0] == nil }.count
+        var parts: [String] = []
+        if added > 0 { parts.append("新增 \(added) 条") }
+        if changed > 0 { parts.append("变更 \(changed) 条") }
+        if removed > 0 { parts.append("减少 \(removed) 条") }
+        guard !parts.isEmpty else { return nil }
+        return label + parts.joined(separator: "、")
     }
 
     // MARK: - 本地缓存（未登录不发布，登录成功后恢复作刷新兜底）
@@ -408,6 +589,54 @@ final class AppState: ObservableObject {
         for item in CourseSchedule.upcomingStarts(courses: courses, from: Date(), days: 7) {
             NotificationManager.scheduleClassReminder(course: item.course, start: item.start,
                                                       minutesBefore: reminderMinutes)
+        }
+    }
+
+    // MARK: - 考试提醒
+
+    /// 考试提醒通知 identifier 前缀，只清这一类、不误伤上课提醒。
+    static let examReminderPrefix = "zk.exam."
+
+    /// 按 examReminderDays 重排未来考试本地通知：先清旧的 zk.exam. 再排新的。
+    /// 排期条件：已登录且通知已授权（上课提醒开着必然已授权；上课提醒关
+    /// 但权限仍在时考试提醒照常排）。未授权只清不排，不假装已排。
+    /// 提前时刻已过的考试跳过（不补发即时通知，避免每次刷新重复打扰）；
+    /// 只排最近 20 场，给上课提醒留足系统 64 条待发配额。
+    func rescheduleExamReminders() async {
+        // 截图模式不碰真实通知中心（演示数据不产生真实提醒）。
+        guard screenshotPage == nil else { return }
+        let center = UNUserNotificationCenter.current()
+        let pending = await center.pendingNotificationRequests()
+        let staleIDs = pending.map { $0.identifier }
+            .filter { $0.hasPrefix(Self.examReminderPrefix) }
+        if !staleIDs.isEmpty {
+            center.removePendingNotificationRequests(withIdentifiers: staleIDs)
+        }
+        guard isLoggedIn else { return }
+        let status = await NotificationManager.authorizationStatus()
+        guard isLoggedIn, NotificationManager.isAuthorized(status) else { return }
+        let now = Date()
+        let lead = TimeInterval(examReminderDays) * 24 * 60 * 60
+        let upcoming = exams.filter { $0.date > now }
+            .sorted { $0.date < $1.date }
+            .prefix(20)
+        for exam in upcoming {
+            let fire = exam.date.addingTimeInterval(-lead)
+            guard fire > now else { continue }
+            let content = UNMutableNotificationContent()
+            content.title = "考试提醒：\(exam.courseName)"
+            var parts = [ZKFormat.dateTime(exam.date)]
+            if !exam.room.isEmpty { parts.append(exam.room) }
+            if !exam.seat.isEmpty { parts.append("座位 \(exam.seat)") }
+            content.body = parts.joined(separator: " · ")
+            content.sound = .default
+            let comps = Calendar.current.dateComponents(
+                [.year, .month, .day, .hour, .minute, .second], from: fire)
+            let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
+            let request = UNNotificationRequest(
+                identifier: "\(Self.examReminderPrefix)\(exam.id)",
+                content: content, trigger: trigger)
+            center.add(request)
         }
     }
 
