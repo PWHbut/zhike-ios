@@ -76,6 +76,9 @@ final class AppState: ObservableObject {
     private let service: AcademicService
     private let defaults: UserDefaults
     private let keychainService: String
+    /// 模拟器截图模式页面（CI 专用）；nil 为正常运行。
+    /// 截图模式强制演示数据 + 隔离存储，不读真实账号/缓存/凭据。
+    let screenshotPage: ScreenshotPage?
 
     /// refresh 并发守卫：只有最新一轮 refresh 的结果可以写回状态。
     private var refreshGeneration = 0
@@ -86,7 +89,24 @@ final class AppState: ObservableObject {
     /// service / defaults / keychainService 可注入，单元测试用独立实例隔离真实数据。
     init(service: AcademicService = LiveAcademicService(),
          defaults: UserDefaults = .standard,
-         keychainService: String = "com.zhike.app.credentials") {
+         keychainService: String = "com.zhike.app.credentials",
+         screenshotPage: ScreenshotPage? = ScreenshotPage.current) {
+        self.screenshotPage = screenshotPage
+        if screenshotPage != nil {
+            // 截图模式：演示服务 + 独立存储域（先清空），与真实数据完全隔离。
+            self.service = MockAcademicService()
+            let suite = UserDefaults(suiteName: "com.zhike.app.screenshots") ?? .standard
+            suite.removePersistentDomain(forName: "com.zhike.app.screenshots")
+            self.defaults = suite
+            self.keychainService = "com.zhike.app.screenshots.credentials"
+            biometricLogin = true
+            classReminder = false
+            liveActivity = false
+            reminderMinutes = 15
+            pendingCache = nil
+            username = screenshotPage == .login ? "" : "演示账号"
+            return
+        }
         self.service = service
         self.defaults = defaults
         self.keychainService = keychainService
@@ -105,6 +125,20 @@ final class AppState: ObservableObject {
             username = saved.username
             hasSavedCredentials = true
         }
+    }
+
+    /// 截图模式注入演示数据（登录页除外，保持未登录态）。
+    /// 只填内存状态：不落缓存、不共享小组件、不排通知、不挂灵动岛。
+    func prepareScreenshotDemoData() async {
+        guard let screenshotPage, screenshotPage != .login else { return }
+        courses = (try? await service.fetchCourses()) ?? []
+        grades = (try? await service.fetchGrades()) ?? []
+        exams = (try? await service.fetchExams()) ?? []
+        freeRooms = (try? await service.fetchFreeRooms()) ?? []
+        username = "演示账号"
+        hasSavedCredentials = false
+        updatedAt = Date()
+        isLoggedIn = true
     }
 
     func login(username: String, password: String, captcha: String = "") async {
@@ -205,6 +239,11 @@ final class AppState: ObservableObject {
     }
 
     func refresh() async {
+        // 截图模式下拉刷新只重载演示数据，不走真实同步/共享/排程路径。
+        if screenshotPage != nil {
+            await prepareScreenshotDemoData()
+            return
+        }
         guard isLoggedIn else { return }
         refreshGeneration += 1
         let generation = refreshGeneration

@@ -929,6 +929,11 @@ struct LoginView: View {
             }
             .navigationTitle("登录知课")
             .task {
+                if ScreenshotPage.current == .login {
+                    // 截图模式：预填演示账号，不请求真实验证码、不连教务。
+                    username = "演示账号"
+                    return
+                }
                 if username.isEmpty { username = state.username }
                 await loadCaptcha()
             }

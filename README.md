@@ -27,8 +27,11 @@
 ## 编译
 推送前先跑本地静态检查（括号/语法残留/actor 裸调用 static/重复声明/YAML/plist）：
 `python3 scripts/precheck.py`，通过再推送，避免 CI 失败邮件。
-CI 为单 job（macos-latest，当前 Xcode 26.6、非 Xcode 27；iOS 27 适配靠可用性守卫+新 SDK 时自动采用）顺序跑测试→构建→打包 IPA，不用多 runner 矩阵抢跑
+CI 为单 job（macos-latest，当前 Xcode 26.6、非 Xcode 27；iOS 27 适配靠可用性守卫+新 SDK 时自动采用）顺序跑测试→构建→打包 IPA→模拟器截图，不用多 runner 矩阵抢跑
 （被取消的 job 会发失败邮件）。
+模拟器截图：CI 在 iPhone 模拟器以演示数据模式（`ZHIKE_SCREENSHOT_PAGE` 指定页面，
+不读真实账号、不连教务）逐页截登录/概览/课表/空闲教室/成绩/更多，
+打包 `screenshots.zip` 上传滚动 `sideload` Release 资产（不用 Actions artifact）。
 本机需 Mac + Xcode，或用 GitHub Actions 云端编译：
 `brew install xcodegen && xcodegen generate` 后打开 Zhike.xcodeproj。
 真机安装：免费 Apple 账号可装自己手机（7 天过期）；

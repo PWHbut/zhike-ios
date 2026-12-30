@@ -48,6 +48,7 @@ jobs:
             | sed -E 's/.*\(([0-9A-Fa-f-]{36})\).*/\1/' || true)
           echo "Simulator UDID: $SIM_ID"
           test -n "$SIM_ID"
+          echo "SIM_ID=$SIM_ID" >> "$GITHUB_ENV"
           xcodebuild test \
             -project Zhike.xcodeproj -scheme Zhike \
             -destination "platform=iOS Simulator,id=$SIM_ID" \
@@ -92,4 +93,18 @@ jobs:
           gh release upload sideload Zhike-unsigned.ipa \
             --repo "$GITHUB_REPOSITORY" --clobber
           gh release edit sideload --repo "$GITHUB_REPOSITORY" \
-            --notes "未签名 IPA（commit $GITHUB_SHA），用 AltStore / SideStore 以自己的 Apple ID 重签名安装。免费账号 7 天需续签、最多同时侧载 3 个 App。"
+            --notes "未签名 IPA（commit $GITHUB_SHA），用 AltStore / SideStore 以自己的 Apple ID 重签名安装。免费账号 7 天需续签、最多同时侧载 3 个 App。screenshots.zip 为模拟器演示数据截图（登录/概览/课表/空闲教室/成绩/更多，非真实账号）。"
+
+      # 模拟器逐页截图（演示数据）：放在 IPA 发布之后，截图失败不影响 IPA 已发布；
+      # 仍在同一单 job 内顺序执行，不新增 job/matrix。
+      - name: Simulator screenshots (demo data)
+        run: bash scripts/screenshots.sh
+
+      # 截图同样走滚动 Release 资产，不用 Actions artifact 占存储配额。
+      - name: Publish screenshots to rolling sideload release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload sideload screenshots.zip \
+            --repo "$GITHUB_REPOSITORY" --clobber

@@ -26,8 +26,23 @@ enum Tab: Int, CaseIterable, Hashable {
 
 struct ContentView: View {
     @EnvironmentObject var state: AppState
-    @State private var tab: Tab = .overview
-    @State private var showLogin = false
+    @State private var tab: Tab
+    @State private var showLogin: Bool
+
+    init() {
+        // 截图模式按指定页面打开（登录页为概览 + 登录 sheet）；正常启动概览页。
+        let page = ScreenshotPage.current
+        let initialTab: Tab
+        switch page {
+        case .schedule: initialTab = .schedule
+        case .freeRooms: initialTab = .freeRooms
+        case .grades: initialTab = .grades
+        case .more: initialTab = .more
+        case .login, .overview, nil: initialTab = .overview
+        }
+        _tab = State(initialValue: initialTab)
+        _showLogin = State(initialValue: page == .login)
+    }
     @State private var showNotifications = false
     @State private var notificationStatus: UNAuthorizationStatus = .notDetermined
     @State private var refreshTapCount = 0

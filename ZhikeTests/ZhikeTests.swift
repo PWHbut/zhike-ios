@@ -19,6 +19,40 @@ final class ZhikeTests: XCTestCase {
         XCTAssertFalse(freeRooms.isEmpty)
     }
 
+    func testScreenshotPageParsing() {
+        XCTAssertEqual(
+            ScreenshotPage.parse(environment: ["ZHIKE_SCREENSHOT_PAGE": "overview"],
+                                 arguments: []),
+            .overview)
+        XCTAssertEqual(
+            ScreenshotPage.parse(environment: [:],
+                                 arguments: ["Zhike", "-zhike-screenshot-page", "freerooms"]),
+            .freeRooms)
+        XCTAssertEqual(
+            ScreenshotPage.parse(environment: [:],
+                                 arguments: ["Zhike", "--zhike-screenshot=login"]),
+            .login)
+        XCTAssertNil(ScreenshotPage.parse(environment: [:], arguments: ["Zhike"]))
+        XCTAssertNil(ScreenshotPage.parse(
+            environment: ["ZHIKE_SCREENSHOT_PAGE": "bogus"], arguments: []))
+    }
+
+    @MainActor
+    func testScreenshotDemoDataIsolated() async {
+        let state = AppState(screenshotPage: .overview)
+        await state.prepareScreenshotDemoData()
+        XCTAssertTrue(state.isLoggedIn)
+        XCTAssertEqual(state.username, "演示账号")
+        XCTAssertFalse(state.courses.isEmpty)
+        XCTAssertFalse(state.grades.isEmpty)
+        XCTAssertFalse(state.hasSavedCredentials)
+
+        let loginState = AppState(screenshotPage: .login)
+        await loginState.prepareScreenshotDemoData()
+        XCTAssertFalse(loginState.isLoggedIn)
+        XCTAssertTrue(loginState.courses.isEmpty)
+    }
+
     func testMockLoginRejectsEmptyCredentials() async {
         let service = MockAcademicService()
         do {
