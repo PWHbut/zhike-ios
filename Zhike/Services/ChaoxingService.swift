@@ -81,7 +81,7 @@ session = URLSession(configuration: config)
 nonisolated var isBound: Bool {
 guard let cookie = ChaoxingKeychain.load(service: Self.keychainService,
 account: "cookie") else { return false}
-return!cookie.isEmpty
+return !cookie.isEmpty
 }
 
 /// 解除绑定：清 Keychain 与内存 Cookie。
@@ -108,7 +108,7 @@ let page = try await perform(
 makeRequest(Endpoint.passport + "/login", query: [
 ("fid", "-1"), ("newversion", "true"),
 ("refer", "https://i.mooc.chaoxing.com/space/index")
-]), jar:.qr)
+]), jar: .qr)
 let html = String(decoding: page.data, as: UTF8.self)
 guard let uuid = Self.firstGroup(#"value="([0-9a-f]{32})" id="uuid""#, in: html)
 ?? Self.firstGroup(#"id="uuid"[^>]*value="([0-9a-f]{32})""#, in: html),
@@ -126,13 +126,13 @@ qrEnc = enc
 let image = try await perform(
 makeRequest(Endpoint.passport + "/createqr", query: [
 ("uuid", uuid), ("fid", "-1")
-]), jar:.qr)
+]), jar: .qr)
 // 限流/验证页会以 HTML 冒充图片回 200：按魔数验图，假图不交上层。
 guard Self.isImageData(image.data) else {
 throw ChaoxingError.rateLimited
 }
 // 与网页 JS 一致：种下「记住登录」标记，换长效会话。
-mergeCookies([("retainlogin", "2")], into:.qr)
+mergeCookies([("retainlogin", "2")], into: .qr)
 qrStartedAt = Date()
 return image.data
 }
@@ -142,7 +142,7 @@ return image.data
 func pollQRLogin() async throws -> Bool {
 await acquire()
 defer { release()}
-guard!qrUUID.isEmpty, let startedAt = qrStartedAt else {
+guard !qrUUID.isEmpty, let startedAt = qrStartedAt else {
 throw ChaoxingError.message("二维码已过期，请重新获取")
 }
 if Date().timeIntervalSince(startedAt) > Self.qrTTL {
@@ -152,13 +152,13 @@ let result = try await perform(
 makeRequest(Endpoint.passport + "/getauthstatus/v2", method: "POST", form: [
 ("enc", qrEnc), ("uuid", qrUUID),
 ("doubleFactorLogin", "0"), ("forbidotherlogin", "0")
-], headers: ["X-Requested-With": "XMLHttpRequest"]), jar:.qr)
+], headers: ["X-Requested-With": "XMLHttpRequest"]), jar: .qr)
 guard let object = try? JSONSerialization.jsonObject(with: result.data),
 let dict = object as? [String: Any] else {
 throw ChaoxingError.message("扫码状态返回异常，请重新获取二维码")
 }
 if Self.isTruthy(dict["status"]) {
-guard!qrCookies.isEmpty else {
+guard !qrCookies.isEmpty else {
 throw ChaoxingError.message("扫码成功但未拿到登录会话，请重新扫码")
 }
 boundCookies = qrCookies
@@ -186,7 +186,7 @@ defer { release()}
 try loadBoundCookies()
 let (courses, _) = try await listCourses()
 var items: [ChaoxingItem] = []
-for course in courses where!course.ended {
+for course in courses where !course.ended {
 let (stuURL, fields) = try await enterCourse(course)
 items += try await listHomework(course: course, stuURL: stuURL, fields: fields)
 items += try await fetchNotices(course: course, stuURL: stuURL)
@@ -217,7 +217,7 @@ photoData: Data?) async throws -> String {
 await acquire()
 defer { release()}
 try loadBoundCookies()
-guard!item.activeId.isEmpty else {
+guard !item.activeId.isEmpty else {
 throw ChaoxingError.message("缺少签到活动信息，请刷新后再试或到学习通签到")
 }
 
@@ -230,10 +230,10 @@ if kind == "face" || item.signKind.contains("人脸") {
 throw ChaoxingError.message("人脸签到请到学习通完成")
 }
 if kind.isEmpty { // 类型未知时按用户实际提供的内容判定，不猜口令
-if photoData!= nil { kind = "photo"}
-else if!gesture.isEmpty { kind = "gesture"}
-else if latitude!= nil && longitude!= nil { kind = "location"}
-else if!code.isEmpty { kind = "code"}
+if photoData != nil { kind = "photo"}
+else if !gesture.isEmpty { kind = "gesture"}
+else if latitude != nil && longitude != nil { kind = "location"}
+else if !code.isEmpty { kind = "code"}
 else { kind = "plain"}
 }
 
@@ -242,7 +242,7 @@ let (courses, pageUserId) = try await listCourses()
 guard let course = courses.first(where: { $0.courseId == item.courseId}) else {
 throw ChaoxingError.message("未找到该签到所属课程，请刷新后再试或到学习通签到")
 }
-let uid = cookieValue("_uid")?? pageUserId
+let uid = cookieValue("_uid") ?? pageUserId
 
 // 参数构造照安卓 build_sign_params：出现什么完全由用户输入决定。
 var params: [(String, String)] = [
@@ -255,20 +255,20 @@ switch kind {
 case "plain":
 break
 case "photo":
-guard let photoData,!photoData.isEmpty else {
+guard let photoData, !photoData.isEmpty else {
 throw ChaoxingError.message("拍照签到需要先拍照")
 }
 params.append(("objectId", try await uploadSignPhoto(photoData)))
 case "qr":
-let enc = code.trimmingCharacters(in:.whitespacesAndNewlines)
-guard!enc.isEmpty else {
+let enc = code.trimmingCharacters(in: .whitespacesAndNewlines)
+guard !enc.isEmpty else {
 throw ChaoxingError.message("二维码签到需要先扫码")
 }
 params.append(("enc", enc))
 case "gesture", "code":
-let signCode = (kind == "gesture" &&!gesture.isEmpty? gesture: code)
-.trimmingCharacters(in:.whitespacesAndNewlines)
-guard!signCode.isEmpty else {
+let signCode = (kind == "gesture" && !gesture.isEmpty ? gesture : code)
+.trimmingCharacters(in: .whitespacesAndNewlines)
+guard !signCode.isEmpty else {
 throw ChaoxingError.message("请先输入签到口令")
 }
 params.append(("signCode", signCode))
@@ -284,8 +284,8 @@ params.append(("ifTiJiao", "1"))
 default:
 throw ChaoxingError.message("未知签到类型，请到学习通完成")
 }
-let validate = captcha.trimmingCharacters(in:.whitespacesAndNewlines)
-if!validate.isEmpty { params.append(("validate", validate))}
+let validate = captcha.trimmingCharacters(in: .whitespacesAndNewlines)
+if !validate.isEmpty { params.append(("validate", validate))}
 
 // 预签到（公开协议必做一步）；位置签到再走两步位置分析。
 // 预步骤失败不吞掉：正式提交仍发（回执才是结论），失败文案带上。
@@ -294,7 +294,7 @@ do {
 _ = try await perform(makeRequest(Endpoint.signPre, query: [
 ("courseId", course.courseId), ("classId", course.classId),
 ("activePrimaryId", item.activeId), ("uid", uid)
-], referer: Endpoint.activePage), jar:.bound)
+], referer: Endpoint.activePage), jar: .bound)
 } catch let error as ChaoxingError {
 if case.sessionExpired = error { throw error}
 if case.rateLimited = error { throw error}
@@ -305,7 +305,7 @@ for url in [Endpoint.signAnalysis, Endpoint.signAnalysis2] {
 do {
 _ = try await perform(makeRequest(url, query: [
 ("activePrimaryId", item.activeId)
-], referer: Endpoint.activePage), jar:.bound)
+], referer: Endpoint.activePage), jar: .bound)
 } catch let error as ChaoxingError {
 if case.sessionExpired = error { throw error}
 if case.rateLimited = error { throw error}
@@ -321,7 +321,7 @@ do {
 submitted = try await perform(
 makeRequest(Endpoint.signSubmit, query: params,
 referer: Endpoint.activePage),
-jar:.bound, allowNon2xx: true)
+jar: .bound, allowNon2xx: true)
 } catch let error as ChaoxingError {
 if case.sessionExpired = error { throw error}
 if case.rateLimited = error { throw error}
@@ -336,7 +336,7 @@ var message = parsed.message
 if parsed.needCaptcha {
 message = "这次签到需要完成验证码验证，请完成后再签或到学习通签到"
 }
-if!preOK { message += "（预签到步骤亦失败）"}
+if !preOK { message += "（预签到步骤亦失败）"}
 throw ChaoxingError.message(message)
 }
 
@@ -353,7 +353,7 @@ var ended: Bool
 private func listCourses() async throws -> (courses: [CourseInfo], userId: String) {
 let result = try await perform(makeRequest(Endpoint.courseList, query: [
 ("courseType", "1"), ("courseFolderId", "0"), ("courseFolderSize", "0")
-]), jar:.bound)
+]), jar: .bound)
 let html = String(decoding: result.data, as: UTF8.self)
 var courses: [CourseInfo] = []
 for block in html.components(separatedBy: #"<li class="course clearfix""#).dropFirst() {
@@ -363,16 +363,16 @@ let name = Self.firstGroup(#"course-name[^>]*title="([^"]+)""#, in: block)
 else { continue}
 courses.append(CourseInfo(
 courseId: head[1], classId: head[2], cpi: head[3],
-name: Self.decodeEntities(name).trimmingCharacters(in:.whitespaces),
+name: Self.decodeEntities(name).trimmingCharacters(in: .whitespaces),
 ended: block.contains("课程已结束")))
 }
 if courses.isEmpty {
-if html.contains("登录") || (result.response.url?.absoluteString.contains("passport")?? false) {
+if html.contains("登录") || (result.response.url?.absoluteString.contains("passport") ?? false) {
 throw ChaoxingError.sessionExpired
 }
 throw ChaoxingError.message("课程列表解析为空，页面结构可能已变化（上次数据已保留）")
 }
-return (courses, Self.hiddenField(html, "userId")?? "")
+return (courses, Self.hiddenField(html, "userId") ?? "")
 }
 
 private func enterCourse(_ course: CourseInfo) async throws
@@ -380,17 +380,17 @@ private func enterCourse(_ course: CourseInfo) async throws
 let result = try await perform(makeRequest(Endpoint.courseEnter, query: [
 ("courseid", course.courseId), ("clazzid", course.classId),
 ("vc", "1"), ("cpi", course.cpi), ("ismooc2", "1"), ("v", "2")
-]), jar:.bound)
+]), jar: .bound)
 let html = String(decoding: result.data, as: UTF8.self)
 var fields: [String: String] = [:]
 for name in ["enc", "t", "workEnc", "oldenc", "openc"] {
-fields[name] = Self.hiddenField(html, name)?? ""
+fields[name] = Self.hiddenField(html, name) ?? ""
 }
-guard!(fields["enc"]?? "").isEmpty,!(fields["workEnc"]?? "").isEmpty else {
+guard !(fields["enc"] ?? "").isEmpty, !(fields["workEnc"] ?? "").isEmpty else {
 throw ChaoxingError.message(
 "课程「\(course.name)」入口页缺少参数，页面结构可能已变化（上次数据已保留）")
 }
-return (result.response.url?.absoluteString?? Endpoint.courseEnter, fields)
+return (result.response.url?.absoluteString ?? Endpoint.courseEnter, fields)
 }
 
 private func listHomework(course: CourseInfo, stuURL: String,
@@ -420,12 +420,12 @@ let workId = Self.firstGroup(#"workId=(\d+)"#, in: dataURL)
 else { continue}
 let parts = Self.decodeEntities(label)
 .split(separator: ";", omittingEmptySubsequences: false)
-.map { $0.trimmingCharacters(in:.whitespaces)}
-let title = parts.first?? ""
-let rawStatus = parts.count > 1? parts[1]: ""
-let status = statusMap[rawStatus]?? "未知"
+.map { $0.trimmingCharacters(in: .whitespaces)}
+let title = parts.first ?? ""
+let rawStatus = parts.count > 1 ? parts[1] : ""
+let status = statusMap[rawStatus] ?? "未知"
 let isTaskRow = dataURL.contains("/work/task?")
-if let old = byWorkId[workId], old.isTaskRow ||!isTaskRow { continue}
+if let old = byWorkId[workId], old.isTaskRow || !isTaskRow { continue}
 if byWorkId[workId] == nil { order.append(workId)}
 byWorkId[workId] = (
 ChaoxingItem(id: "work-\(course.courseId)-\(workId)", kind: "作业",
@@ -452,10 +452,10 @@ private func workListPage(course: CourseInfo, stuURL: String,
 fields: [String: String]) async throws -> (url: String, html: String) {
 let result = try await perform(makeRequest(Endpoint.workList, query: [
 ("courseId", course.courseId), ("classId", course.classId),
-("cpi", course.cpi), ("ut", "s"), ("t", fields["t"]?? ""),
-("stuenc", fields["enc"]?? ""), ("enc", fields["workEnc"]?? "")
-], referer: stuURL), jar:.bound)
-return (result.response.url?.absoluteString?? Endpoint.workList,
+("cpi", course.cpi), ("ut", "s"), ("t", fields["t"] ?? ""),
+("stuenc", fields["enc"] ?? ""), ("enc", fields["workEnc"] ?? "")
+], referer: stuURL), jar: .bound)
+return (result.response.url?.absoluteString ?? Endpoint.workList,
 String(decoding: result.data, as: UTF8.self))
 }
 
@@ -468,7 +468,7 @@ return nil
 let result: (data: Data, response: HTTPURLResponse)
 do {
 result = try await perform(
-makeRequest(url.absoluteString, referer: referer), jar:.bound)
+makeRequest(url.absoluteString, referer: referer), jar: .bound)
 } catch let error as ChaoxingError {
 if case.sessionExpired = error { throw error}
 if case.rateLimited = error { throw error}
@@ -482,13 +482,13 @@ private func fetchNotices(course: CourseInfo, stuURL: String) async throws -> [C
 let result = try await perform(makeRequest(Endpoint.notices, query: [
 ("courseId", course.courseId), ("clazzId", course.classId),
 ("cpi", course.cpi)
-], referer: stuURL), jar:.bound)
+], referer: stuURL), jar: .bound)
 var text = Self.htmlText(String(decoding: result.data, as: UTF8.self))
 if text.isEmpty || text.contains("班级不存在") { return []}
 if text.hasPrefix("课程须知") { text = String(text.dropFirst(4))}
 if let range = text.range(of: "我已阅读") { text = String(text[..<range.lowerBound])}
-let body = text.trimmingCharacters(in:.whitespaces)
-guard!body.isEmpty else { return []}
+let body = text.trimmingCharacters(in: .whitespaces)
+guard !body.isEmpty else { return []}
 return [ChaoxingItem(id: "notice-\(course.courseId)", kind: "通知",
 courseName: course.name, title: "课程须知",
 deadline: nil, status: String(body.prefix(200)),
@@ -499,13 +499,13 @@ courseId: course.courseId)]
 /// 条目里若混有口令字段一律不透传。fid 取不到时跳过（传 0 会被
 /// WAF 拦，安卓校准口径），不因此拖垮作业/通知同步。
 private func fetchSignActivities(course: CourseInfo) async throws -> [ChaoxingItem] {
-guard let fid = try await fid(course: course), fid!= "0",!fid.isEmpty else {
+guard let fid = try await fid(course: course), fid != "0", !fid.isEmpty else {
 return []
 }
 let result = try await perform(makeRequest(Endpoint.activeList, query: [
 ("fid", fid), ("courseId", course.courseId),
 ("classId", course.classId), ("showNotStartedActive", "0")
-], referer: Endpoint.activePage), jar:.bound)
+], referer: Endpoint.activePage), jar: .bound)
 guard let object = try? JSONSerialization.jsonObject(with: result.data),
 let dict = object as? [String: Any] else {
 throw ChaoxingError.message("签到活动返回异常（上次数据已保留）")
@@ -515,14 +515,14 @@ let message = Self.stringValue(dict["errorMsg"])
 if message.contains("登录") { throw ChaoxingError.sessionExpired}
 return []
 }
-let rawList = (dict["data"] as? [String: Any])?["activeList"] as? [[String: Any]]?? []
+let rawList = (dict["data"] as? [String: Any])?["activeList"] as? [[String: Any]] ?? []
 var items: [ChaoxingItem] = []
 for entry in rawList {
-let activeType = Int(Self.stringValue(entry["activeType"]))?? 0
+let activeType = Int(Self.stringValue(entry["activeType"])) ?? 0
 guard activeType == 2 || activeType == 74 else { continue}
 let activeId = Self.stringValue(entry["id"])
-guard!activeId.isEmpty else { continue}
-let otherId = Int(Self.stringValue(entry["otherId"]))?? -1
+guard !activeId.isEmpty else { continue}
+let otherId = Int(Self.stringValue(entry["otherId"])) ?? -1
 let signKind: String
 switch otherId {
 case 0: signKind = "普通"
@@ -532,14 +532,14 @@ case 4: signKind = "位置"
 case 5: signKind = "签到码"
 default: signKind = "签到"
 }
-let endMs = Double(Self.stringValue(entry["endTime"]))?? 0
+let endMs = Double(Self.stringValue(entry["endTime"])) ?? 0
 let title = Self.stringValue(entry["nameOne"])
-.trimmingCharacters(in:.whitespaces)
+.trimmingCharacters(in: .whitespaces)
 items.append(ChaoxingItem(
 id: "sign-\(activeId)", kind: "签到", courseName: course.name,
-title: title.isEmpty? "签到": title,
-deadline: endMs > 0? Date(timeIntervalSince1970: endMs / 1000): nil,
-status: Self.stringValue(entry["userStatus"]) == "1"? "已签": "未签",
+title: title.isEmpty ? "签到" : title,
+deadline: endMs > 0 ? Date(timeIntervalSince1970: endMs / 1000) : nil,
+status: Self.stringValue(entry["userStatus"]) == "1" ? "已签" : "未签",
 courseId: course.courseId, activeId: activeId, signKind: signKind))
 }
 return items
@@ -547,7 +547,7 @@ return items
 
 private func fid(course: CourseInfo) async throws -> String? {
 if let fidCache { return fidCache}
-if let fid = cookieValue("fid"), fid!= "0",!fid.isEmpty {
+if let fid = cookieValue("fid"), fid != "0", !fid.isEmpty {
 fidCache = fid
 return fid
 }
@@ -555,9 +555,9 @@ do {
 let result = try await perform(makeRequest(Endpoint.activePage, query: [
 ("courseid", course.courseId), ("clazzid", course.classId),
 ("cpi", course.cpi)
-]), jar:.bound)
+]), jar: .bound)
 let html = String(decoding: result.data, as: UTF8.self)
-if let fid = Self.firstGroup(#""fid"\s*:\s*(\d+)"#, in: html), fid!= "0" {
+if let fid = Self.firstGroup(#""fid"\s*:\s*(\d+)"#, in: html), fid != "0" {
 fidCache = fid
 return fid
 }
@@ -576,7 +576,7 @@ let result: (data: Data, response: HTTPURLResponse)
 do {
 result = try await perform(makeRequest(Endpoint.signDetail, query: [
 ("activePrimaryId", activeId), ("type", "1")
-], referer: Endpoint.activePage), jar:.bound)
+], referer: Endpoint.activePage), jar: .bound)
 } catch let error as ChaoxingError {
 if case.sessionExpired = error { throw error}
 if case.rateLimited = error { throw error}
@@ -589,10 +589,10 @@ let faceFlags = ["openCheckFaceFlag", "ifFace", "checkFace", "faceFlag",
 "checkFaceFlag", "needFace", "openFace", "isFace",
 "faceCheck", "ifCheckFace", "openFaceCheck"]
 if faceFlags.contains(where: { Self.isTruthy(inner[$0])}) { return "face"}
-switch Int(Self.stringValue(inner["otherId"]?? inner["otherid"]))?? -1 {
+switch Int(Self.stringValue(inner["otherId"] ?? inner["otherid"])) ?? -1 {
 case 0:
 return (Self.isTruthy(inner["ifPhoto"]) || Self.isTruthy(inner["ifphoto"]))
-? "photo": "plain"
+? "photo" : "plain"
 case 2: return "qr"
 case 3: return "gesture"
 case 4: return "location"
@@ -618,7 +618,7 @@ referer: Endpoint.activePage)
 request.setValue("multipart/form-data; boundary=\(boundary)",
 forHTTPHeaderField: "Content-Type")
 request.httpBody = body
-let result = try await perform(request, jar:.bound)
+let result = try await perform(request, jar: .bound)
 guard let object = try? JSONSerialization.jsonObject(with: result.data) else {
 throw ChaoxingError.message("照片上传返回异常，请到学习通签到")
 }
@@ -633,7 +633,7 @@ if let nested = dict[key] as? [String: Any] { candidates.append(nested)}
 if let list = dict[key] as? [[String: Any]], let first = list.first {
 candidates.append(first)
 }
-if let text = dict[key] as? String,!text.isEmpty,
+if let text = dict[key] as? String, !text.isEmpty,
 text.count <= 256 {
 return text
 }
@@ -641,11 +641,11 @@ return text
 for candidate in candidates {
 for key in ["objectId", "objectid", "object_id", "id"] {
 let value = Self.stringValue(candidate[key])
-if!value.isEmpty, value.count <= 256 { return value}
+if !value.isEmpty, value.count <= 256 { return value}
 }
 }
 }
-if let text = object as? String,!text.isEmpty, text.count <= 256 {
+if let text = object as? String, !text.isEmpty, text.count <= 256 {
 return text
 }
 throw ChaoxingError.message("照片上传未拿到回执，请到学习通签到")
@@ -656,7 +656,7 @@ throw ChaoxingError.message("照片上传未拿到回执，请到学习通签到
 private enum Jar { case qr, bound}
 
 private func acquire() async {
-if!operationBusy {
+if !operationBusy {
 operationBusy = true
 return
 }
@@ -692,8 +692,8 @@ await throttle()
 var request = request
 request.timeoutInterval = 15
 request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
-let cookies = jar ==.qr? qrCookies: (boundCookies?? [])
-if!cookies.isEmpty {
+let cookies = jar == .qr ? qrCookies : (boundCookies ?? [])
+if !cookies.isEmpty {
 request.setValue(cookies.map { "\($0.0)=\($0.1)"}.joined(separator: "; "),
 forHTTPHeaderField: "Cookie")
 }
@@ -716,9 +716,9 @@ $0[key] = value
 }
 let received = HTTPCookie.cookies(withResponseHeaderFields: headerFields,
 for: url)
-if!received.isEmpty {
+if !received.isEmpty {
 mergeCookies(received.map { ($0.name, $0.value)}, into: jar)
-if jar ==.bound { persistBoundCookies()}
+if jar == .bound { persistBoundCookies()}
 }
 }
 try Self.checkResponse(data: data, response: http, jar: jar,
@@ -731,15 +731,15 @@ private static let antispiderMarkers = ["antispider", "anti-spider", "AntiSpider
 
 private static func checkResponse(data: Data, response: HTTPURLResponse,
 jar: Jar, allowNon2xx: Bool) throws {
-let urlText = response.url?.absoluteString?? ""
+let urlText = response.url?.absoluteString ?? ""
 // 扫码链路本身就在 passport2 域；绑定会话被重定向回登录页 = 失效。
-if jar ==.bound, urlText.contains("passport2.chaoxing.com") {
+if jar == .bound, urlText.contains("passport2.chaoxing.com") {
 throw ChaoxingError.sessionExpired
 }
 let status = response.statusCode
 let text = String(decoding: data, as: UTF8.self)
 if status == 429 || status == 202
-|| (jar ==.qr && status == 403)
+|| (jar == .qr && status == 403)
 || urlText.contains("antispider")
 || text.contains("")
 || (text.contains("9010") && text.contains("验证码"))
@@ -749,7 +749,7 @@ throw ChaoxingError.rateLimited
 if status >= 500 {
 throw ChaoxingError.message("学习通服务暂时异常，请稍后重试")
 }
-if!allowNon2xx,!(200..<300).contains(status) {
+if !allowNon2xx, !(200..<300).contains(status) {
 throw ChaoxingError.message("学习通请求失败（HTTP \(status)），请稍后重试")
 }
 }
@@ -761,13 +761,13 @@ form: [(String, String)]? = nil,
 referer: String? = nil,
 headers: [String: String] = [:]) -> URLRequest {
 var full = urlString
-if!query.isEmpty {
-let separator = urlString.contains("?")? "&": "?"
+if !query.isEmpty {
+let separator = urlString.contains("?") ? "&" : "?"
 full += separator + query
 .map { "\(Self.percentEncode($0.0))=\(Self.percentEncode($0.1))"}
 .joined(separator: "&")
 }
-var request = URLRequest(url: URL(string: full)?? URL(fileURLWithPath: "/"))
+var request = URLRequest(url: URL(string: full) ?? URL(fileURLWithPath: "/"))
 request.httpMethod = method
 if let form {
 request.httpBody = Data(form
@@ -788,13 +788,13 @@ return request
 private static func percentEncode(_ value: String) -> String {
 var allowed = CharacterSet.alphanumerics
 allowed.insert(charactersIn: "-._~")
-return value.addingPercentEncoding(withAllowedCharacters: allowed)?? value
+return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
 }
 
 // MARK: - Cookie 存取（Keychain）
 
 private func loadBoundCookies() throws {
-if boundCookies!= nil { return}
+if boundCookies != nil { return}
 guard let stored = ChaoxingKeychain.load(service: Self.keychainService,
 account: "cookie"),
 !stored.isEmpty else {
@@ -803,14 +803,14 @@ throw ChaoxingError.notBound
 boundCookies = stored.split(separator: ";").compactMap { part in
 let pair = part.split(separator: "=", maxSplits: 1)
 guard pair.count == 2 else { return nil}
-return (pair[0].trimmingCharacters(in:.whitespaces),
-pair[1].trimmingCharacters(in:.whitespaces))
+return (pair[0].trimmingCharacters(in: .whitespaces),
+pair[1].trimmingCharacters(in: .whitespaces))
 }
-if boundCookies?.isEmpty?? true { throw ChaoxingError.notBound}
+if boundCookies?.isEmpty ?? true { throw ChaoxingError.notBound}
 }
 
 private func persistBoundCookies() {
-guard let boundCookies,!boundCookies.isEmpty else { return}
+guard let boundCookies, !boundCookies.isEmpty else { return}
 ChaoxingKeychain.save(
 value: boundCookies.map { "\($0.0)=\($0.1)"}.joined(separator: "; "),
 service: Self.keychainService, account: "cookie")
@@ -829,7 +829,7 @@ target.append((name, value))
 switch jar {
 case.qr: merge(&qrCookies)
 case.bound:
-var current = boundCookies?? []
+var current = boundCookies ?? []
 merge(&current)
 boundCookies = current
 }
@@ -869,8 +869,8 @@ switch value {
 case let text as String: return text
 case let number as NSNumber:
 return number.doubleValue == Double(number.int64Value)
-? String(number.int64Value): String(number.doubleValue)
-case let bool as Bool: return bool? "1": "0"
+? String(number.int64Value) : String(number.doubleValue)
+case let bool as Bool: return bool ? "1" : "0"
 default: return ""
 }
 }
@@ -899,20 +899,20 @@ candidates.append(deeper)
 }
 }
 }
-return candidates.first { $0["otherId"]!= nil || $0["otherid"]!= nil}
-?? (candidates.count > 1? candidates[1]: payload)
+return candidates.first { $0["otherId"] != nil || $0["otherid"] != nil}
+?? (candidates.count > 1 ? candidates[1] : payload)
 }
 
 /// 签到回执严格判定（照安卓 parse_sign_result）：成功只认明确形态，
 /// {"success":false}、unsuccessful、非 2xx 一律失败，绝不假装成功。
 private static func parseSignResult(text: String, statusCode: Int)
 -> (ok: Bool, message: String, needCaptcha: Bool) {
-let trimmed = text.trimmingCharacters(in:.whitespacesAndNewlines)
+let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
 let lower = trimmed.lowercased()
-if!(200..<300).contains(statusCode) {
+if !(200..<300).contains(statusCode) {
 let plain = String(htmlText(trimmed).prefix(120))
 return (false, plain.isEmpty
-? "签到未成功（学习通返回 HTTP \(statusCode)）": plain, false)
+? "签到未成功（学习通返回 HTTP \(statusCode)）" : plain, false)
 }
 if lower.contains("validate")
 && (lower.contains("captcha") || trimmed.contains("验证码")
@@ -924,42 +924,42 @@ let failWords = ["失败", "错误", "未签", "不在", "已结束", "过期",
 "invalid", "denied", "forbidden"]
 let hasFail = failWords.contains { lower.contains($0) || trimmed.contains($0)}
 if trimmed.hasPrefix("{") || trimmed.hasPrefix("["),
-let data = trimmed.data(using:.utf8),
+let data = trimmed.data(using: .utf8),
 let object = try? JSONSerialization.jsonObject(with: data),
 let dict = object as? [String: Any] {
-for key in ["success", "result", "status", "ok"] where dict[key]!= nil {
+for key in ["success", "result", "status", "ok"] where dict[key] != nil {
 let value = dict[key]
 if isTruthy(value) || stringValue(value) == "success"
 || stringValue(value) == "SUCCESS" {
 return (true, "签到成功", false)
 }
 let message = [dict["msg"], dict["message"], dict["errorMsg"]]
-.map { stringValue($0)}.first {!$0.isEmpty}?? ""
+.map { stringValue($0)}.first { !$0.isEmpty} ?? ""
 return (false, message.isEmpty
 ? "签到未成功（学习通未返回原因）"
 : String(message.prefix(120)), false)
 }
 }
-if!hasFail {
+if !hasFail {
 let bare = trimmed.trimmingCharacters(
 in: CharacterSet(charactersIn: " \t\n.!。;；:：")).lowercased()
 if bare == "success" || trimmed.contains("签到成功")
 || trimmed.contains("签退成功") {
 return (true, "签到成功", false)
 }
-if trimmed.contains("已签到") &&!trimmed.contains("未签到") {
+if trimmed.contains("已签到") && !trimmed.contains("未签到") {
 return (true, "签到成功", false)
 }
 }
 let plain = String(htmlText(trimmed).prefix(120))
-return (false, plain.isEmpty? "签到未成功（学习通未返回原因）": plain, false)
+return (false, plain.isEmpty ? "签到未成功（学习通未返回原因）" : plain, false)
 }
 
 /// 作答时间范围结束时刻为截止；无年份时取离今天最近的年份，
 /// 23:59 按 23:59:59 计（照安卓 _infer_year / _deadline_adjust）。
 private static func parseDeadline(fromText text: String) -> Date? {
-var calendar = Calendar(identifier:.gregorian)
-calendar.timeZone = TimeZone(identifier: "Asia/Shanghai")??.current
+var calendar = Calendar(identifier: .gregorian)
+calendar.timeZone = TimeZone(identifier: "Asia/Shanghai") ?? .current
 func makeDate(year: Int, month: Int, day: Int, hour: Int, minute: Int) -> Date? {
 var components = DateComponents()
 components.year = year
@@ -967,7 +967,7 @@ components.month = month
 components.day = day
 components.hour = hour
 components.minute = minute
-components.second = (hour == 23 && minute == 59)? 59: 0
+components.second = (hour == 23 && minute == 59) ? 59 : 0
 guard let date = calendar.date(from: components) else { return nil}
 // 非法日期（如 2 月 30 日）会被 Calendar 顺延，须回读校验。
 let back = calendar.dateComponents([.year,.month,.day], from: date)
@@ -1017,19 +1017,19 @@ private static func wgs84ToGCJ02(latitude: Double, longitude: Double)
 func transformLatitude(x: Double, y: Double) -> Double {
 var result = -100.0 + 2.0 * x + 3.0 * y + 0.2 * y * y
 + 0.1 * x * y + 0.2 * sqrt(abs(x))
-result += (20.0 * sin(6.0 * x *.pi) + 20.0 * sin(2.0 * x *.pi)) * 2.0 / 3.0
-result += (20.0 * sin(y *.pi) + 40.0 * sin(y / 3.0 *.pi)) * 2.0 / 3.0
-result += (160.0 * sin(y / 12.0 *.pi)
-+ 320.0 * sin(y *.pi / 30.0)) * 2.0 / 3.0
+result += (20.0 * sin(6.0 * x * .pi) + 20.0 * sin(2.0 * x * .pi)) * 2.0 / 3.0
+result += (20.0 * sin(y * .pi) + 40.0 * sin(y / 3.0 * .pi)) * 2.0 / 3.0
+result += (160.0 * sin(y / 12.0 * .pi)
++ 320.0 * sin(y * .pi / 30.0)) * 2.0 / 3.0
 return result
 }
 func transformLongitude(x: Double, y: Double) -> Double {
 var result = 300.0 + x + 2.0 * y + 0.1 * x * x
 + 0.1 * x * y + 0.1 * sqrt(abs(x))
-result += (20.0 * sin(6.0 * x *.pi) + 20.0 * sin(2.0 * x *.pi)) * 2.0 / 3.0
-result += (20.0 * sin(x *.pi) + 40.0 * sin(x / 3.0 *.pi)) * 2.0 / 3.0
-result += (150.0 * sin(x / 12.0 *.pi)
-+ 300.0 * sin(x / 30.0 *.pi)) * 2.0 / 3.0
+result += (20.0 * sin(6.0 * x * .pi) + 20.0 * sin(2.0 * x * .pi)) * 2.0 / 3.0
+result += (20.0 * sin(x * .pi) + 40.0 * sin(x / 3.0 * .pi)) * 2.0 / 3.0
+result += (150.0 * sin(x / 12.0 * .pi)
++ 300.0 * sin(x / 30.0 * .pi)) * 2.0 / 3.0
 return result
 }
 guard (72.004...137.8347).contains(longitude),
@@ -1040,12 +1040,12 @@ let a = 6378245.0
 let ee = 0.00669342162296594323
 var dLat = transformLatitude(x: longitude - 105.0, y: latitude - 35.0)
 var dLng = transformLongitude(x: longitude - 105.0, y: latitude - 35.0)
-let radLat = latitude / 180.0 *.pi
+let radLat = latitude / 180.0 * .pi
 var magic = sin(radLat)
 magic = 1 - ee * magic * magic
 let sqrtMagic = sqrt(magic)
-dLat = dLat * 180.0 / ((a * (1 - ee)) / (magic * sqrtMagic) *.pi)
-dLng = dLng * 180.0 / (a / sqrtMagic * cos(radLat) *.pi)
+dLat = dLat * 180.0 / ((a * (1 - ee)) / (magic * sqrtMagic) * .pi)
+dLng = dLng * 180.0 / (a / sqrtMagic * cos(radLat) * .pi)
 return (latitude + dLat, longitude + dLng)
 }
 
@@ -1056,12 +1056,12 @@ var text = html
 for pattern in [#"<script[\s\S]*?</script>"#, #"<style[\s\S]*?</style>"#,
 #"<[^>]+>"#] {
 text = text.replacingOccurrences(of: pattern, with: " ",
-options:.regularExpression)
+options: .regularExpression)
 }
 text = decodeEntities(text)
 return text.replacingOccurrences(of: #"\s+"#, with: " ",
-options:.regularExpression)
-.trimmingCharacters(in:.whitespaces)
+options: .regularExpression)
+.trimmingCharacters(in: .whitespaces)
 }
 
 private static func decodeEntities(_ text: String) -> String {
@@ -1134,7 +1134,7 @@ kSecMatchLimit as String: kSecMatchLimitOne
 var item: CFTypeRef?
 guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
 let data = item as? Data else { return nil}
-return String(data: data, encoding:.utf8)
+return String(data: data, encoding: .utf8)
 }
 
 static func delete(service: String, account: String) {

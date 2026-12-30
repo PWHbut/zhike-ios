@@ -17,6 +17,10 @@
      ——2026-12-30 CI 两错根源
   7. YAML（project.yml、工作流）与 plist/xcprivacy、JSON 可解析；
      工作流禁止 matrix 抢跑（被取消的 job 会发失败邮件）
+  8. 运算符空格被吞：关键字紧贴 !（return!x/guard!x/where!x/if!x）、
+     二元运算符两侧空格不对称（x!= y、x?? y、a &&!b、jar ==.qr、
+     x *.pi、三元 cond? a : b）——Swift 按空格判定前/后缀运算符，
+     不对称即语法错。2026-12-30 ChaoxingService 整文件吞空格 CI 失败根源
 退出码非 0 表示有问题，逐条打印 文件:行号。
 """
 import json
@@ -187,6 +191,64 @@ def check_notification_add(code: str, path: Path) -> None:
             err(path, ln, "UNUserNotificationCenter.add 须 try? await（async throws）")
 
 
+KEYWORD_BANG_RE = re.compile(
+    r"\b(return|guard|where|if|while|else|case|throw|switch|catch|for)!(?!=)")
+MULTI_OPS = ("==", "!=", "<=", ">=", "&&", "||", "??",
+             "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=")
+MASK_OPS = MULTI_OPS + ("->", "...", "..<", "<<", ">>")
+
+
+def check_operator_spacing(code: str, path: Path) -> None:
+    """运算符空格被吞（Swift 按两侧空格判定二元/前/后缀，不对称即语法错）。
+
+    拦：return!x/guard!x/where!x/if!x 等关键字紧贴 !（try!/as! 合法不在列）；
+    x!= y、x?? y、a &&!b、jar ==.qr 等多字符运算符不对称；
+    x *.pi 等单字符二元运算符不对称（一元 -/& 等按上下文放行，
+    ->/.../..< /<</>> 掩码防误报泛型与箭头）；
+    cond? a : b 三元 ? 左侧吞空格（as?/try?/可选类型 ? { 放行）。
+    两侧都无空格（x!=y）与两侧都有（x != y）均合法，不报。
+    """
+    for ln, line in enumerate(code.splitlines(), 1):
+        for m in KEYWORD_BANG_RE.finditer(line):
+            err(path, ln, f"关键字紧贴 !：{m.group(1)}!…，须写 {m.group(1)} !…")
+        for op in MULTI_OPS:
+            for m in re.finditer(re.escape(op), line):
+                a = line[m.start() - 1] if m.start() > 0 else " "
+                b = line[m.end()] if m.end() < len(line) else " "
+                if (a in " \t") != (b in " \t"):
+                    err(path, ln, f"运算符 {op} 两侧空格不对称"
+                                  "（Swift 误判前/后缀），须两侧都有或都无")
+        masked = line
+        for op in MASK_OPS:
+            masked = masked.replace(op, "#" * len(op))
+        for m in re.finditer(r"[+\-*/%=&|^]", masked):
+            a = line[m.start() - 1] if m.start() > 0 else " "
+            b = line[m.end()] if m.end() < len(line) else " "
+            if (a in " \t") == (b in " \t"):
+                continue
+            prev = line[:m.start()].rstrip()
+            if not prev or prev[-1] in "(,=:[{;?+-*/%<>&|^!~":
+                continue  # 一元运算符（-1、&x、= -y 等）
+            if re.search(r"\b(return|case|else|where|if|guard|while|throw|"
+                         r"await|try|in|as|is)$", prev):
+                continue
+            err(path, ln, f"运算符 {m.group(0)} 两侧空格不对称"
+                          "（如 x *.pi），须两侧都有或都无")
+        for m in re.finditer(r"(?<=[\w\)\]])\?(?=[ \t])", line):
+            before = line[:m.start()]
+            if re.search(r"\b(as|try)$", before):
+                continue
+            if ":" not in line[m.end():]:
+                continue
+            if line[m.end():].lstrip().startswith("{"):
+                continue  # 可选类型 Date? { … }
+            if re.search(r"->\s*[\w\[\]\(\) ,:]*$", before):
+                continue
+            if re.match(r"\s*(var|let)\s+\w+\s*:\s*[\w\[\]]*$", before):
+                continue
+            err(path, ln, "三元 ? 左侧空格被吞（cond? a : b），须写 cond ? a : b")
+
+
 def check_view_private_stored(code: str, path: Path) -> None:
     """View struct 内 private 存储属性（非属性包装器）使合成 init 变 private。
 
@@ -242,6 +304,7 @@ def check_swift(path: Path) -> None:
     check_brackets(code, path)
     check_async_autoclosure(code, path)
     check_notification_add(code, path)
+    check_operator_spacing(code, path)
     check_view_private_stored(code, path)
     lines = code.splitlines()
 
