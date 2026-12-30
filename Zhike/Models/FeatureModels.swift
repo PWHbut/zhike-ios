@@ -174,26 +174,38 @@ enum GlobalSearch {
         ("学习通", "作业/通知只读与手动签到", "chaoxing"), ("设置", "六分类开关", "settings")
     ]
 
+    /// 子串命中，或简称子序列命中（如“高数”→“高等数学”、“线代”→“线性代数”）。
+    static func matches(_ target: String, query q: String) -> Bool {
+        let t = target.lowercased()
+        if t.contains(q) { return true }
+        var rest = Substring(t)
+        for ch in q {
+            guard let idx = rest.firstIndex(of: ch) else { return false }
+            rest = rest[rest.index(after: idx)...]
+        }
+        return true
+    }
+
     static func search(query: String, courses: [Course], grades: [Grade],
                        exams: [Exam]) -> [SearchHit] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         guard !q.isEmpty else { return [] }
         var hits: [SearchHit] = []
-        for c in courses where (c.name + c.teacher + c.room).lowercased().contains(q) {
+        for c in courses where matches(c.name + c.teacher + c.room, query: q) {
             hits.append(SearchHit(id: "c-\(c.id)", kind: "课程", title: c.name,
                                   subtitle: "周\(c.weekday) 第\(c.startPeriod)-\(c.endPeriod)节 \(c.room) \(c.teacher)",
                                   destination: "schedule"))
         }
-        for g in grades where g.courseName.lowercased().contains(q) {
+        for g in grades where matches(g.courseName, query: q) {
             hits.append(SearchHit(id: "g-\(g.id)", kind: "成绩", title: g.courseName,
                                   subtitle: "\(g.term) · \(g.displayScore) 分 · \(String(format: "%.1f", g.credit)) 学分",
                                   destination: "grades"))
         }
-        for e in exams where e.courseName.lowercased().contains(q) {
+        for e in exams where matches(e.courseName, query: q) {
             hits.append(SearchHit(id: "e-\(e.id)", kind: "考试", title: e.courseName,
                                   subtitle: e.room, destination: "exams"))
         }
-        for f in featureEntries where (f.title + f.subtitle).lowercased().contains(q) {
+        for f in featureEntries where matches(f.title + f.subtitle, query: q) {
             hits.append(SearchHit(id: "f-\(f.title)", kind: "功能", title: f.title,
                                   subtitle: f.subtitle, destination: f.dest))
         }
