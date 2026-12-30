@@ -660,6 +660,158 @@ actor LiveAcademicService: AcademicService {
         return out
     }
 
+    // MARK: - 教务通知 / 个人信息 / 四六级（安卓 urp.py 同端点口径）
+
+    /// 通知列表：POST /main/showNotice 回 JSON 数组 [id,标题,日期,序号]；
+    /// 全量上限 200 去重（安卓口径），标题被服务端损坏含问号时逐条拉详情修正
+    /// （串行、只修前 30 条，安卓同口径但不并发抢会话）。
+    func fetchNotices() async throws -> [AcademicNotice] {
+        let (data, http) = try await request("/main/showNotice", method: "POST",
+                                             form: [:], referer: "/index")
+        let body = text(data)
+        if http.statusCode >= 400 || Self.isLoginPage(body) {
+            throw AcademicError.loginFailed("教务会话已失效，请重新登录后查看通知")
+        }
+        guard let json = try? JSONSerialization.jsonObject(with: data) else {
+            throw AcademicError.network("通知接口返回异常（非 JSON），已保留本地通知")
+        }
+        var notices = Self.parseNotices(json)
+        for index in notices.indices.prefix(30) where notices[index].title.contains("?") {
+            if let detail = try? await fetchNoticeDetail(id: notices[index].id),
+               !detail.title.isEmpty {
+                notices[index].title = detail.title
+                if notices[index].dateText.isEmpty { notices[index].dateText = detail.dateText }
+            }
+        }
+        return Array(notices.prefix(200))
+    }
+
+    static func parseNotices(_ json: Any) -> [AcademicNotice] {
+        guard let arr = json as? [Any] else { return [] }
+        var seen = Set<String>()
+        var out: [AcademicNotice] = []
+        for item in arr {
+            let notice: AcademicNotice?
+            if let row = item as? [Any], row.count >= 3 {
+                notice = AcademicNotice(id: string(row[0]),
+                                        title: string(row[1]).trimmingCharacters(in: .whitespaces),
+                                        dateText: string(row[2]))
+            } else if let dict = item as? [String: Any] {
+                let nid = string(dict["msgId"]).isEmpty ? string(dict["id"]) : string(dict["msgId"])
+                let title = string(dict["title"]).isEmpty ? string(dict["msgTitle"]) : string(dict["title"])
+                notice = nid.isEmpty || title.isEmpty ? nil
+                    : AcademicNotice(id: nid, title: title.trimmingCharacters(in: .whitespaces),
+                                     dateText: string(dict["publishDate"]).isEmpty
+                                         ? string(dict["date"]) : string(dict["publishDate"]))
+            } else { notice = nil }
+            guard let notice, !notice.title.isEmpty, seen.insert(notice.id).inserted else { continue }
+            out.append(notice)
+        }
+        return out
+    }
+
+    /// 通知正文：POST /main/showNoticeDetail，tznr 为 HTML 正文（去标签纯文本展示）。
+    func fetchNoticeDetail(id: String) async throws -> AcademicNotice {
+        let (data, http) = try await request("/main/showNoticeDetail", method: "POST",
+                                             form: ["msgId": id], referer: "/index")
+        let body = text(data)
+        if http.statusCode >= 400 || Self.isLoginPage(body) {
+            throw AcademicError.loginFailed("教务会话已失效，请重新登录后查看通知")
+        }
+        guard let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            throw AcademicError.network("通知正文返回异常，请稍后重试")
+        }
+        let row = dict["data"] as? [Any] ?? []
+        func cell(_ i: Int) -> String { i < row.count ? Self.string(row[i]).trimmingCharacters(in: .whitespaces) : "" }
+        return AcademicNotice(id: id, title: cell(1), dateText: cell(4),
+                              body: Self.cleanCell(Self.string(dict["tznr"])),
+                              attachment: cell(7))
+    }
+
+    /// 个人信息：学籍卡片多候选路径（安卓 PROFILE_PATHS），取字段最多的一页；
+    /// 敏感标签（学号/身份证/手机/邮箱/家庭等）标记回掩。
+    func fetchProfile() async throws -> [ProfileField] {
+        let paths = ["/student/integratedQuery/scoreQuery/scholasticInfo",
+                     "/student/rollManagement/rollInfo/index",
+                     "/student/rollManagement/personalInfo/index",
+                     "/student/rollManagement/rollCard/index",
+                     "/student/rollManagement/studentInfo/index"]
+        var best: [ProfileField] = []
+        var sessionExpired = false
+        for path in paths {
+            do {
+                let (data, http) = try await request(path)
+                let html = text(data)
+                if http.statusCode >= 400 { continue }
+                if Self.isLoginPage(html) { sessionExpired = true; continue }
+                let fields = Self.parseProfileFields(html)
+                if fields.count > best.count { best = fields }
+                if best.count >= 8 { break }
+            } catch let error as AcademicError {
+                if case .loginFailed = error { sessionExpired = true }
+            }
+        }
+        if best.isEmpty {
+            if sessionExpired { throw AcademicError.loginFailed("教务会话已失效，请重新登录") }
+            throw AcademicError.network("个人信息暂未取到，请稍后重试")
+        }
+        return best
+    }
+
+    static func parseProfileFields(_ html: String) -> [ProfileField] {
+        let sensitiveKeys = ["学号", "身份证", "手机", "电话", "邮箱", "家庭", "住址", "地址", "QQ", "微信"]
+        var seen = Set<String>()
+        var out: [ProfileField] = []
+        // 表格行「标签：值」与 th/td、dt/dd、label/span 常见结构统一按单元格对提取。
+        for row in allMatches(#"<tr[^>]*>([\s\S]*?)</tr>"#, in: html) {
+            let cells = allMatches(#"<t[dh][^>]*>([\s\S]*?)</t[dh]>"#, in: row[0])
+                .map { cleanCell($0[0]) }.filter { !$0.isEmpty }
+            var i = 0
+            while i + 1 < cells.count {
+                let label = cells[i].replacingOccurrences(of: "：", with: "")
+                    .replacingOccurrences(of: ":", with: "")
+                    .trimmingCharacters(in: .whitespaces)
+                let value = cells[i + 1].trimmingCharacters(in: .whitespaces)
+                if label.count <= 12, !value.isEmpty, value != label,
+                   seen.insert(label).inserted {
+                    out.append(ProfileField(
+                        label: label, value: value,
+                        sensitive: sensitiveKeys.contains { label.contains($0) }))
+                }
+                i += 2
+            }
+        }
+        return out
+    }
+
+    /// 四六级：cetGrade 服务端渲染表格，行转字段对展示。
+    func fetchCET() async throws -> [ProfileField] {
+        let path = "/student/examinationManagement/cetGrade/index"
+        let (data, http) = try await request(path)
+        let html = text(data)
+        if http.statusCode >= 400 || Self.isLoginPage(html) {
+            throw AcademicError.loginFailed("教务会话已失效，请重新登录后查看四六级成绩")
+        }
+        var out: [ProfileField] = []
+        for table in Self.allMatches(#"<table[^>]*>([\s\S]*?)</table>"#, in: html) {
+            let headers = Self.allMatches(#"<th[^>]*>([\s\S]*?)</th>"#, in: table[0])
+                .map { Self.cleanCell($0[0]) }
+            for row in Self.allMatches(#"<tr[^>]*>([\s\S]*?)</tr>"#, in: table[0]) {
+                let cells = Self.allMatches(#"<td[^>]*>([\s\S]*?)</td>"#, in: row[0])
+                    .map { Self.cleanCell($0[0]) }
+                guard cells.contains(where: { !$0.isEmpty }) else { continue }
+                let label = cells.first(where: { !$0.isEmpty }) ?? "等级考试"
+                let detail = cells.enumerated().compactMap { index, cell -> String? in
+                    guard !cell.isEmpty, index > 0 else { return nil }
+                    let head = index < headers.count && !headers[index].isEmpty ? headers[index] + " " : ""
+                    return head + cell
+                }.joined(separator: " · ")
+                out.append(ProfileField(label: label, value: detail.isEmpty ? "—" : detail))
+            }
+        }
+        return out
+    }
+
     // MARK: - 通用解析工具
 
     static func string(_ value: Any?) -> String {

@@ -363,7 +363,26 @@ def check_yaml(path: Path) -> None:
                 err(path, 1, f"job {job_name} 使用了 matrix/strategy 抢跑，须去掉")
 
 
+def check_notification_budget() -> None:
+    """iOS 本地通知 64 条上限：课程+考试+作业预算合计须 ≤56 留余量。"""
+    path = ROOT / "Zhike" / "Models" / "FeatureModels.swift"
+    if not path.exists():
+        return
+    text = path.read_text(encoding="utf-8")
+    caps = {}
+    for name in ("totalCap", "classCap", "examCap", "homeworkCap"):
+        m = re.search(rf"static let {name} = (\d+)", text)
+        if m:
+            caps[name] = int(m.group(1))
+    if len(caps) == 4:
+        total = caps["classCap"] + caps["examCap"] + caps["homeworkCap"]
+        if total > caps["totalCap"] or caps["totalCap"] > 56:
+            err(path, 1, f"通知预算超限：合计 {total} / totalCap {caps['totalCap']}"
+                         "（iOS 上限64，须留余量≤56）")
+
+
 def main() -> int:
+    check_notification_budget()
     swift_files = sorted(
         p for p in ROOT.rglob("*.swift") if ".git" not in p.parts)
     for p in swift_files:

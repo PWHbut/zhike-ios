@@ -8,8 +8,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.4.0"
-    CURRENT_PROJECT_VERSION: "3"
+    MARKETING_VERSION: "0.5.0"
+    CURRENT_PROJECT_VERSION: "4"
     TARGETED_DEVICE_FAMILY: "1,2"
 targets:
   Zhike:
@@ -40,6 +40,13 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         NSFaceIDUsageDescription: 使用 Face ID 快速登录知课
+        NSLocationWhenInUseUsageDescription: 用于天气与学习通手动位置签到（只用真实位置，不伪造）
+        NSCameraUsageDescription: 用于学习通手动扫码/拍照签到与乐校通扫码
+        NSPhotoLibraryUsageDescription: 用于学习通手动拍照签到时选取照片
+        LSApplicationQueriesSchemes:
+          - weixin
+          - alipays
+          - lexiaotong
         NSSupportsLiveActivities: true
         NSAppTransportSecurity:
           NSExceptionDomains:

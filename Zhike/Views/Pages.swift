@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import UserNotifications
+import PhotosUI
 
 /// iPad 大屏内容限宽居中，防卡片被拉得过宽、留白失衡；compact 不受影响。
 private struct ContentWidthLimit: ViewModifier {
@@ -300,6 +301,7 @@ struct OverviewView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: ZK.spacing) {
                 kpiRow
+                if state.weatherEnabled { weatherEntryCard }
                 semesterProgressCard
                 ZKSectionHeader(title: "今日课程",
                                 trailing: todayTrailingText)
@@ -338,6 +340,41 @@ struct OverviewView: View {
         }
         .background(ZK.background)
         .refreshable { await state.refresh() }
+    }
+
+    @ViewBuilder
+    private var weatherEntryCard: some View {
+        let content = HStack(spacing: 12) {
+            Image(systemName: state.weather.map { WeatherText.symbol(code: $0.weatherCode) }
+                  ?? "cloud.sun")
+                .font(.title2).foregroundStyle(ZK.primary)
+                .frame(width: 40, height: 40)
+                .background(ZK.primary.opacity(0.12),
+                            in: RoundedRectangle(cornerRadius: ZK.radiusSmall))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(state.weather.map {
+                    "\(String(format: "%.0f", $0.temperature))° \($0.conditionText)"
+                } ?? "天气")
+                    .font(.headline).foregroundStyle(ZK.textPrimary)
+                Text(state.weather.map {
+                    "最高 \(String(format: "%.0f", $0.todayMax))° · 最低 \(String(format: "%.0f", $0.todayMin))° · 更新于 \(ZKFormat.time($0.updatedAt))"
+                } ?? (state.weatherMessage ?? "点开查看定位天气与近7日"))
+                    .font(.caption).foregroundStyle(ZK.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+            Image(systemName: "chevron.right").font(.caption.bold())
+                .foregroundStyle(ZK.textSecondary).accessibilityHidden(true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14).zkCard()
+        if let onNavigate {
+            Button { onNavigate("weather") } label: { content }
+                .buttonStyle(.plain).accessibilityLabel("天气详情")
+        } else {
+            content.accessibilityElement(children: .combine)
+        }
     }
 
     private var todayTrailingText: String {
@@ -487,9 +524,29 @@ struct ScheduleView: View {
     @Environment(\.scenePhase) private var scenePhase
     /// 突出本周（默认开）：本周不上的课弱化并标注，不隐藏，避免误以为没课。
     @State private var highlightCurrentWeek = true
+    /// 切周：0 = 跟随当前周；1...24 为用户选定周（左右滑/步进切换，HIG 手势）。
+    @State private var selectedWeek = 0
+    @State private var courseQuery = ""
+    @State private var onlySelectedWeek = false
     private var names: [String] { ["周一", "周二", "周三", "周四", "周五", "周六", "周日"] }
     private var currentWeek: Int { CourseSchedule.currentWeek() }
+    private var displayWeek: Int {
+        selectedWeek > 0 ? selectedWeek : max(currentWeek, 1)
+    }
+    private var filteredCourses: [Course] {
+        let q = courseQuery.trimmingCharacters(in: .whitespaces).lowercased()
+        return state.courses.filter { course in
+            if onlySelectedWeek, !CourseSchedule.isInWeek(course, week: displayWeek) {
+                return false
+            }
+            return q.isEmpty
+                || (course.name + course.teacher + course.room).lowercased().contains(q)
+        }
+    }
     @State private var notificationStatus: UNAuthorizationStatus = .notDetermined
+    private func stepWeek(_ delta: Int) {
+        selectedWeek = min(max(displayWeek + delta, 1), 24)
+    }
     var body: some View {
         if !state.isLoggedIn {
             LoginGuideView { showLogin = true }
@@ -517,20 +574,38 @@ struct ScheduleView: View {
             // 当前教学周 + 突出本周开关（默认开，弱化非本周课）。
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Label(currentWeek > 0 ? "当前第 \(currentWeek) 周" : "当前教学周未知",
+                    Label("第 \(displayWeek) 周\(displayWeek == currentWeek ? "（本周）" : "")",
                           systemImage: "calendar")
                         .font(.subheadline.bold()).foregroundStyle(ZK.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text("整周网格 · 左右滑动查看，今天列已高亮")
+                    Text("整周网格 · 左右滑切周，今天列已高亮")
                         .font(.caption).foregroundStyle(ZK.textSecondary)
                 }
                 Spacer()
-                Toggle("突出本周", isOn: $highlightCurrentWeek)
-                    .font(.subheadline).foregroundStyle(ZK.textPrimary)
-                    .tint(ZK.primary)
-                    .fixedSize()
-                    .disabled(currentWeek == 0)
+                Button { stepWeek(-1) } label: {
+                    Image(systemName: "chevron.left").frame(width: 36, height: 36)
+                }
+                .accessibilityLabel("上一周")
+                Button("本周") { selectedWeek = 0 }
+                    .font(.subheadline.bold()).foregroundStyle(ZK.primary)
+                Button { stepWeek(1) } label: {
+                    Image(systemName: "chevron.right").frame(width: 36, height: 36)
+                }
+                .accessibilityLabel("下一周")
             }
+            HStack(spacing: 12) {
+                TextField("搜课程/教师/教室", text: $courseQuery)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled(true)
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .background(ZK.cardElevated,
+                                in: RoundedRectangle(cornerRadius: ZK.radiusSmall))
+                Toggle("只看该周", isOn: $onlySelectedWeek)
+                    .font(.subheadline).fixedSize().tint(ZK.primary)
+                Toggle("突出该周", isOn: $highlightCurrentWeek)
+                    .font(.subheadline).fixedSize().tint(ZK.primary)
+            }
+            .padding(.horizontal, ZK.pagePadding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(12)
             .zkCard()
@@ -542,9 +617,15 @@ struct ScheduleView: View {
             }
             // iPhone 与 iPad 统一整周网格：列宽保底、宽度不足时横向滚动，
             // 不再用星期分段列表（网格课程块已带无障碍标签）。
-            WeekGridView(courses: state.courses, names: names,
-                         currentWeek: currentWeek, highlightCurrentWeek: highlightCurrentWeek)
+            WeekGridView(courses: filteredCourses, names: names,
+                         currentWeek: displayWeek, highlightCurrentWeek: highlightCurrentWeek)
                 .refreshable { await state.refresh() }
+                .gesture(DragGesture(minimumDistance: 60).onEnded { value in
+                    // 横向滑动切周（与网格横向滚动并存：大位移才切周）。
+                    if abs(value.translation.width) > abs(value.translation.height) * 2 {
+                        stepWeek(value.translation.width < 0 ? 1 : -1)
+                    }
+                })
         }
         .padding(.top, ZK.spacing)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -748,6 +829,8 @@ struct FreeRoomsView: View {
     @Binding var showLogin: Bool
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var building = "全部"
+    @State private var roomQuery = ""
+    @State private var sortByCapacity = false
 
     private var buildings: [String] {
         ["全部"] + Array(Set(state.freeRooms.map(\.building))).sorted()
@@ -759,7 +842,12 @@ struct FreeRoomsView: View {
     }
 
     private var filteredRooms: [FreeRoom] {
-        state.freeRooms.filter { effectiveBuilding == "全部" || $0.building == effectiveBuilding }
+        let q = roomQuery.trimmingCharacters(in: .whitespaces).lowercased()
+        let rooms = state.freeRooms.filter {
+            (effectiveBuilding == "全部" || $0.building == effectiveBuilding)
+                && (q.isEmpty || ($0.building + $0.room).lowercased().contains(q))
+        }
+        return sortByCapacity ? rooms.sorted { $0.capacity > $1.capacity } : rooms
     }
 
     var body: some View {
@@ -793,6 +881,17 @@ struct FreeRoomsView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(12)
             .zkCard()
+            .padding(.horizontal, ZK.pagePadding)
+            HStack(spacing: 12) {
+                TextField("搜教室", text: $roomQuery)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled(true)
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .background(ZK.cardElevated,
+                                in: RoundedRectangle(cornerRadius: ZK.radiusSmall))
+                Toggle("容量优先", isOn: $sortByCapacity)
+                    .font(.subheadline).fixedSize().tint(ZK.primary)
+            }
             .padding(.horizontal, ZK.pagePadding)
             if filteredRooms.isEmpty {
                 // 空态也包进可滚动容器并支持下拉刷新（G12），与有数据时一致；
@@ -860,6 +959,18 @@ struct GradesView: View {
     @EnvironmentObject var state: AppState
     @Binding var showLogin: Bool
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @State private var gradeQuery = ""
+    @State private var termFilter = "全部学期"
+    private var terms: [String] {
+        ["全部学期"] + Array(Set(state.grades.map(\.term).filter { !$0.isEmpty })).sorted()
+    }
+    private var filteredGrades: [Grade] {
+        let q = gradeQuery.trimmingCharacters(in: .whitespaces).lowercased()
+        return state.grades.filter { grade in
+            (termFilter == "全部学期" || grade.term == termFilter)
+                && (q.isEmpty || grade.courseName.lowercased().contains(q))
+        }
+    }
 
     private var cardColumns: [GridItem] {
         horizontalSizeClass == .regular
@@ -874,27 +985,109 @@ struct GradesView: View {
         }
     }
 
+    private var passRateText: String {
+        let judged = state.grades.compactMap { GradeAnalytics.isPassed($0) }
+        guard !judged.isEmpty else { return "--" }
+        let passed = judged.filter { $0 }.count
+        return "\(Int((Double(passed) / Double(judged.count) * 100).rounded()))%"
+    }
+
+    @ViewBuilder
+    private var trendCard: some View {
+        let terms = GradeAnalytics.termAverages(state.grades)
+        if terms.count > 1 {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("学期趋势（加权平均）").font(.headline).foregroundStyle(ZK.textPrimary)
+                ForEach(terms, id: \.term) { item in
+                    HStack(spacing: 8) {
+                        Text(item.term).font(.caption).foregroundStyle(ZK.textSecondary)
+                            .frame(width: 120, alignment: .leading)
+                            .lineLimit(1).minimumScaleFactor(0.7)
+                        GeometryReader { geo in
+                            Capsule().fill(ZK.primary.opacity(0.85))
+                                .frame(width: geo.size.width * CGFloat(min(max(item.average, 0), 100)) / 100)
+                        }
+                        .frame(height: 10)
+                        Text(String(format: "%.1f", item.average))
+                            .font(.caption.bold()).monospacedDigit()
+                            .foregroundStyle(ZK.textPrimary)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14).zkCard()
+        }
+    }
+
+    @ViewBuilder
+    private var distributionCard: some View {
+        let dist = GradeAnalytics.distribution(state.grades)
+        let total = max(dist.reduce(0) { $0 + $1.count }, 1)
+        if dist.contains(where: { $0.count > 0 }) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("分数分布").font(.headline).foregroundStyle(ZK.textPrimary)
+                ForEach(dist, id: \.label) { item in
+                    HStack(spacing: 8) {
+                        Text(item.label).font(.caption).foregroundStyle(ZK.textSecondary)
+                            .frame(width: 52, alignment: .leading).monospacedDigit()
+                        GeometryReader { geo in
+                            Capsule().fill(item.label == "<60" ? ZK.danger : ZK.success.opacity(0.8))
+                                .frame(width: geo.size.width * CGFloat(item.count) / CGFloat(total))
+                        }
+                        .frame(height: 10)
+                        Text("\(item.count)").font(.caption.bold()).monospacedDigit()
+                            .foregroundStyle(ZK.textPrimary)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14).zkCard()
+        }
+    }
+
     private var gradesBody: some View {
         ScrollView {
             VStack(spacing: ZK.spacing) {
+                // 5 KPI 3+2（安卓口径不改乱）：加权平均/GPA/已修学分 + 课程数/通过率。
                 HStack(spacing: ZK.spacing) {
-                    // 无数字分成绩（全是等级制/无成绩）时显示 --，避免 0.0 误读；
-                    // 等级制成绩不计入加权平均（GradeMath 已排除）。
                     StatCard(title: "加权平均分",
                              value: state.grades.contains { $0.numericScore != nil }
                                  ? String(format: "%.1f", state.gpa) : "--")
+                    StatCard(title: "GPA",
+                             value: GradeAnalytics.gpa(state.grades)
+                                 .map { String(format: "%.2f", $0) } ?? "--")
                     StatCard(title: "已修学分",
                              value: state.grades.isEmpty ? "--"
-                                 : String(format: "%.1f", state.grades.reduce(0) { $0 + $1.credit }))
-                    StatCard(title: "课程数", value: "\(state.grades.count)")
+                                 : String(format: "%.1f", GradeAnalytics.trainingSummary(
+                                     grades: state.grades, courses: state.courses).earnedCredit))
                 }
-                if state.grades.isEmpty {
+                HStack(spacing: ZK.spacing) {
+                    StatCard(title: "课程数", value: "\(state.grades.count)")
+                    StatCard(title: "通过率", value: passRateText)
+                }
+                trendCard
+                distributionCard
+                HStack(spacing: 12) {
+                    TextField("搜课程", text: $gradeQuery)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled(true)
+                        .padding(.horizontal, 12).padding(.vertical, 8)
+                        .background(ZK.cardElevated,
+                                    in: RoundedRectangle(cornerRadius: ZK.radiusSmall))
+                    Picker("学期", selection: $termFilter) {
+                        ForEach(terms, id: \.self) { Text($0).tag($0) }
+                    }
+                    .pickerStyle(.menu).tint(ZK.primary)
+                }
+                if filteredGrades.isEmpty {
                     ZKEmptyCard(icon: "chart.bar",
-                                title: "暂无成绩数据",
+                                title: state.grades.isEmpty ? "暂无成绩数据" : "没有符合筛选的成绩",
                                 subtitle: "教务公布成绩后会显示在这里，下拉可刷新")
                 }
                 LazyVGrid(columns: cardColumns, spacing: ZK.spacing) {
-                    ForEach(state.grades) { (grade: Grade) in GradeCard(grade: grade) }
+                    ForEach(filteredGrades) { (grade: Grade) in GradeCard(grade: grade) }
                 }
             }
             .padding(ZK.pagePadding)
@@ -1029,32 +1222,6 @@ private struct ZKNavRow: View {
     }
 }
 
-/// 未移植行：如实标注「暂不可用」，无箭头、不可点击，不假装能进。
-private struct ZKUnavailableRow: View {
-    let icon: String
-    let title: String
-    var subtitle: String = "iOS 版尚未移植"
-    var body: some View {
-        HStack(spacing: 12) {
-            ZKRowIcon(icon: icon, color: ZK.textSecondary)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.body).foregroundStyle(ZK.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(subtitle).font(.caption).foregroundStyle(ZK.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer()
-            Text("暂不可用")
-                .font(.caption.bold()).foregroundStyle(ZK.textSecondary)
-                .padding(.horizontal, 8).padding(.vertical, 4)
-                .background(ZK.cardElevated, in: Capsule())
-        }
-        .padding(.vertical, 8)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(title)，暂不可用，\(subtitle)")
-    }
-}
-
 /// 纯信息行（不可点击）：版本、状态等如实展示。
 private struct ZKInfoRow: View {
     var icon: String? = nil
@@ -1087,7 +1254,8 @@ private struct ZKInfoRow: View {
 
 /// 更多抽屉的 sheet 目的地（无 onNavigate 回调时内嵌展示，保证可用）。
 private enum MoreDestination: String, Identifiable {
-    case exams, grades, freerooms, settings
+    case exams, grades, freerooms, settings, notices, search, training, profile
+    case report, weather, electricity, lexiaotong, chaoxing
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -1095,6 +1263,15 @@ private enum MoreDestination: String, Identifiable {
         case .grades: return "成绩概览"
         case .freerooms: return "空闲教室"
         case .settings: return "设置"
+        case .notices: return "通知中心"
+        case .search: return "全局搜索"
+        case .training: return "学分与培养"
+        case .profile: return "个人信息"
+        case .report: return "学期报告"
+        case .weather: return "天气"
+        case .electricity: return "电费"
+        case .lexiaotong: return "乐校通"
+        case .chaoxing: return "学习通"
         }
     }
 }
@@ -1107,6 +1284,12 @@ struct MoreView: View {
     var onNavigate: ((String) -> Void)? = nil
     @State private var sheetDestination: MoreDestination?
     @State private var sheetShowLogin = false
+    @StateObject private var locationProvider = LocationProvider()
+    @State private var electricityRecords: [ElectricityRecord] = []
+    @State private var chaoxingBound = false
+    @State private var showChaoxingBind = false
+    @State private var signItem: ChaoxingItem?
+    @State private var campusNotice: String?
 
     private var upcomingExams: [Exam] {
         state.exams.filter { $0.date >= Date() }.sorted { $0.date < $1.date }
@@ -1136,6 +1319,74 @@ struct MoreView: View {
                     case .grades: GradesView(showLogin: $sheetShowLogin)
                     case .freerooms: FreeRoomsView(showLogin: $sheetShowLogin)
                     case .settings: SettingsView(showLogin: $sheetShowLogin)
+                    case .notices:
+                        NoticesView(notices: state.notices,
+                                    onRefresh: { await state.refreshNotices() },
+                                    onMarkRead: { state.markNoticeRead($0) })
+                    case .search:
+                        GlobalSearchView(onNavigate: { key in
+                            sheetDestination = nil
+                            navigate(key)
+                        })
+                    case .training: TrainingView()
+                    case .profile:
+                        ProfileView(fields: state.profileFields + state.cetFields,
+                                    onRefresh: { await state.refreshProfile() })
+                    case .report: SemesterReportView()
+                    case .weather:
+                        WeatherView(snapshot: state.weather, message: state.weatherMessage,
+                                    onRefresh: { await state.refreshWeather(location: locationProvider) })
+                    case .electricity:
+                        ElectricityView(
+                            records: electricityRecords,
+                            onSaveManual: { kind, value, room in
+                                ElectricityStore.save(ElectricityRecord(
+                                    kind: kind, value: value, roomText: room,
+                                    updatedAt: Date(), source: "手动记录"))
+                                electricityRecords = ElectricityStore.records()
+                            },
+                            onBindLink: { kind, link in
+                                _ = ElectricityStore.bindLink(kind: kind, link: link)
+                                Task {
+                                    do {
+                                        _ = try await ElectricityStore.refreshFromBoundLink(kind: kind)
+                                        electricityRecords = ElectricityStore.records()
+                                        campusNotice = "已绑定并只读刷新；失效时重新粘贴链接"
+                                    } catch {
+                                        campusNotice = error.localizedDescription
+                                    }
+                                }
+                            },
+                            onOpenOfficial: { _ in
+                                Task { if await !OfficialJump.openWeChatOfficial() {
+                                    UIPasteboard.general.string = "i湖工"
+                                    campusNotice = "未能自动打开微信，已复制「i湖工」，请在微信搜索公众号进入官方缴费"
+                                } }
+                            })
+                    case .lexiaotong:
+                        LexiaotongView(
+                            onOpenWeChatScan: {
+                                Task { if await !OfficialJump.openWeChatScan() {
+                                    campusNotice = "未能自动打开微信扫一扫，请手动打开微信扫设备码"
+                                } }
+                            },
+                            onOpenAlipayScan: {
+                                Task { if await !OfficialJump.openAlipayScan() {
+                                    campusNotice = "未能自动打开支付宝扫一扫，请手动打开支付宝扫设备码"
+                                } }
+                            },
+                            onOpenOfficialApp: {
+                                Task { if await !OfficialJump.openLexiaotongApp() {
+                                    campusNotice = "未检测到乐校通官方 App，请先安装后重试"
+                                } }
+                            })
+                    case .chaoxing:
+                        ChaoxingView(items: state.chaoxingItems, bound: chaoxingBound,
+                                     message: state.chaoxingMessage,
+                                     onBind: { showChaoxingBind = true },
+                                     onRefresh: { await state.refreshChaoxing() },
+                                     onToggleIgnore: { state.toggleChaoxingIgnore($0) },
+                                     onManualSign: { signItem = $0 })
                     }
                 }
                 .navigationTitle(destination.title)
@@ -1152,13 +1403,39 @@ struct MoreView: View {
                 LoginView().environmentObject(state)
             }
         }
+        .sheet(isPresented: $showChaoxingBind) {
+            ChaoxingBindView { bound in
+                chaoxingBound = bound
+                if bound { Task { await state.refreshChaoxing() } }
+            }
+        }
+        .sheet(item: $signItem) { item in
+            ChaoxingSignView(item: item, location: locationProvider) { message in
+                campusNotice = message
+                Task { await state.refreshChaoxing() }
+            }
+        }
+        .alert("提示", isPresented: Binding(
+            get: { campusNotice != nil },
+            set: { if !$0 { campusNotice = nil } }
+        )) { Button("好", role: .cancel) {} } message: { Text(campusNotice ?? "") }
     }
 
     private func navigate(_ key: String) {
-        // 考试/设置无对应底栏页，走 sheet 内嵌；其余交父级切 tab。
-        if let onNavigate, key != "exams", key != "settings" {
+        // 底栏页交父级切 tab；其余功能页走 sheet 原生呈现（HIG）。
+        if let onNavigate, ["freerooms", "grades", "schedule", "overview"].contains(key) {
             onNavigate(key)
         } else if let destination = MoreDestination(rawValue: key) {
+            if destination == .electricity { electricityRecords = ElectricityStore.records() }
+            if destination == .chaoxing {
+                chaoxingBound = ChaoxingService.shared.isBound
+            }
+            if destination == .profile, state.profileFields.isEmpty {
+                Task { await state.refreshProfile() }
+            }
+            if destination == .notices {
+                Task { await state.refreshNotices() }
+            }
             sheetDestination = destination
         }
     }
@@ -1250,6 +1527,22 @@ struct MoreView: View {
                      value: state.isLoggedIn ? "\(state.freeRooms.count) 间" : nil) {
                 navigate("freerooms")
             }
+            ZKRowDivider()
+            ZKNavRow(icon: "bell", title: "通知中心",
+                     subtitle: "教务通知全量与变动留档",
+                     value: state.unreadNoticeCount > 0 ? "\(state.unreadNoticeCount) 未读" : nil) {
+                navigate("notices")
+            }
+            ZKRowDivider()
+            ZKNavRow(icon: "magnifyingglass", title: "全局搜索",
+                     subtitle: "搜课程、成绩、考试与功能") {
+                navigate("search")
+            }
+            ZKRowDivider()
+            ZKNavRow(icon: "person.crop.circle", title: "个人信息",
+                     subtitle: "学籍信息（敏感回掩）与自测") {
+                navigate("profile")
+            }
         }
     }
 
@@ -1267,9 +1560,16 @@ struct MoreView: View {
 
     private var chaoxingGroup: some View {
         ZKGroupCard(title: "学习通") {
-            ZKUnavailableRow(icon: "list.clipboard", title: "学习通作业")
-            ZKRowDivider()
-            ZKUnavailableRow(icon: "bell", title: "学习通通知")
+            if state.chaoxingEnabled {
+                ZKNavRow(icon: "list.clipboard", title: "学习通",
+                         subtitle: "作业/考试/通知/课件只读，手动签到本人操作",
+                         value: state.chaoxingItems.isEmpty ? nil : "\(state.chaoxingItems.count) 条") {
+                    navigate("chaoxing")
+                }
+            } else {
+                ZKInfoRow(icon: "list.clipboard", title: "学习通",
+                          subtitle: "已在设置中关闭", value: "已关闭")
+            }
         }
     }
 
@@ -1279,6 +1579,16 @@ struct MoreView: View {
                      title: "成绩概览",
                      subtitle: gradesSubtitle) {
                 navigate("grades")
+            }
+            ZKRowDivider()
+            ZKNavRow(icon: "graduationcap", title: "学分与培养",
+                     subtitle: "完成情况、预警与学期趋势") {
+                navigate("training")
+            }
+            ZKRowDivider()
+            ZKNavRow(icon: "doc.text", title: "学期报告",
+                     subtitle: "汇总可复制分享") {
+                navigate("report")
             }
             ZKRowDivider()
             VStack(alignment: .leading, spacing: 8) {
@@ -1319,11 +1629,26 @@ struct MoreView: View {
 
     private var campusGroup: some View {
         ZKGroupCard(title: "校园服务") {
-            ZKUnavailableRow(icon: "lightbulb", title: "照明电费")
-            ZKRowDivider()
-            ZKUnavailableRow(icon: "snowflake", title: "空调电费")
-            ZKRowDivider()
-            ZKUnavailableRow(icon: "qrcode", title: "乐校通")
+            if state.weatherEnabled {
+                ZKNavRow(icon: "cloud.sun", title: "天气",
+                         subtitle: state.weather.map {
+                             "\(String(format: "%.0f", $0.temperature))° \($0.conditionText)"
+                         } ?? "定位天气与近7日") {
+                    navigate("weather")
+                }
+                ZKRowDivider()
+            }
+            if state.electricityEnabled {
+                ZKNavRow(icon: "bolt", title: "电费",
+                         subtitle: "照明/空调只读，充值跳微信官方") {
+                    navigate("electricity")
+                }
+                ZKRowDivider()
+            }
+            ZKNavRow(icon: "qrcode", title: "乐校通",
+                     subtitle: "微信/支付宝扫设备码，每次扫码") {
+                navigate("lexiaotong")
+            }
         }
     }
 
@@ -1449,7 +1774,7 @@ struct ExamsView: View {
             }
             // 如实说明排期条件（与 AppState.rescheduleExamReminders 一致）：
             // 已登录且通知已授权才排本地提醒，未授权只存设置不假装已排。
-            Text("改动后自动按新提前天数重排本地考试提醒（最近 20 场）。需已登录且通知权限已开启；未授权时只保存设置、不排期，可在「设置 → 提醒」申请权限。")
+            Text("改动后自动按新提前天数重排本地考试提醒（最近 10 场，滚动补齐；iOS 通知上限 64 条，课程/考试/作业合计留余量）。需已登录且通知权限已开启；未授权时只保存设置、不排期，可在「设置 → 提醒」申请权限。")
                 .font(.caption).foregroundStyle(ZK.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -1800,15 +2125,29 @@ struct SettingsView: View {
 
     private var chaoxingCampusGroup: some View {
         ZKGroupCard(title: "学习通与校园") {
-            ZKUnavailableRow(icon: "list.clipboard", title: "学习通作业")
+            ZKToggleRow(title: "学习通只读同步",
+                        subtitle: "作业/考试/通知/课件只读；手动签到本人操作，不自动答题代签",
+                        isOn: $state.chaoxingEnabled)
             ZKRowDivider()
-            ZKUnavailableRow(icon: "bell", title: "学习通通知")
+            ZKToggleRow(title: "作业截止提醒",
+                        subtitle: "提前24小时提醒；已忽略与逾期超14天不提醒",
+                        isOn: $state.homeworkReminder)
             ZKRowDivider()
-            ZKUnavailableRow(icon: "lightbulb", title: "照明电费")
+            ZKToggleRow(title: "天气",
+                        subtitle: "概览天气卡与详情（定位天气）",
+                        isOn: $state.weatherEnabled)
             ZKRowDivider()
-            ZKUnavailableRow(icon: "snowflake", title: "空调电费")
+            ZKToggleRow(title: "电费只读",
+                        subtitle: "照明/空调只读显示，充值跳微信官方",
+                        isOn: $state.electricityEnabled)
             ZKRowDivider()
-            ZKUnavailableRow(icon: "qrcode", title: "乐校通")
+            ZKToggleRow(title: "教务通知中心",
+                        subtitle: "铃铛全量通知与变动留档",
+                        isOn: $state.noticesEnabled)
+            ZKRowDivider()
+            ZKToggleRow(title: "教务变动通知",
+                        subtitle: "新成绩/调课等变动本地通知（需通知权限）",
+                        isOn: $state.changeReminder)
         }
     }
 
@@ -1897,6 +2236,164 @@ private struct ZKStepperRow: View {
                 .accessibilityLabel("\(title)，\(valueText)")
         }
         .padding(.vertical, 8)
+    }
+}
+
+/// 学习通扫码绑定：二维码本人用学习通扫，轮询确认后 cookie 只存 Keychain。
+private struct ChaoxingBindView: View {
+    let onDone: (Bool) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var qrImage: UIImage?
+    @State private var message = "正在获取二维码…"
+    @State private var polling = false
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 16) {
+                if let qrImage {
+                    Image(uiImage: qrImage).resizable().scaledToFit()
+                        .frame(width: 240, height: 240)
+                        .accessibilityLabel("学习通登录二维码")
+                } else {
+                    ProgressView().frame(width: 240, height: 240)
+                }
+                Text(message).font(.subheadline).foregroundStyle(ZK.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("刷新二维码") { Task { await start() } }
+                    .buttonStyle(.bordered).tint(ZK.primary)
+                Text("用学习通 App 扫码确认绑定。只读同步作业/通知；不自动答题、代签或刷课。登录态只保存在本机 Keychain。")
+                    .font(.caption).foregroundStyle(ZK.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(ZK.pagePadding)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(ZK.background)
+            .navigationTitle("绑定学习通")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { polling = false; dismiss() }
+                }
+            }
+            .task { await start() }
+            .onDisappear { polling = false }
+        }
+    }
+    private func start() async {
+        polling = false
+        do {
+            let data = try await ChaoxingService.shared.startQRLogin()
+            qrImage = UIImage(data: data)
+            message = qrImage == nil ? "二维码图片异常，请刷新重试" : "请用学习通扫码确认"
+            guard qrImage != nil else { return }
+            polling = true
+            while polling {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard polling else { return }
+                if try await ChaoxingService.shared.pollQRLogin() {
+                    polling = false
+                    onDone(true)
+                    dismiss()
+                    return
+                }
+            }
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+}
+
+/// 学习通手动签到：码/手势/验证码本人输入，位置只用真实 GPS，照片本人选/拍；
+/// 人脸跳学习通。提交前明确确认，不自动填充、不重试提交。
+private struct ChaoxingSignView: View {
+    let item: ChaoxingItem
+    let location: LocationProvider
+    let onDone: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var code = ""
+    @State private var gesture = ""
+    @State private var captcha = ""
+    @State private var useLocation = false
+    @State private var photoItem: PhotosPickerItem?
+    @State private var photoData: Data?
+    @State private var submitting = false
+    @State private var message: String?
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("签到活动") {
+                    LabeledContent("课程", value: item.courseName)
+                    LabeledContent("类型", value: item.signKind.isEmpty ? "普通" : item.signKind)
+                    if item.signKind.contains("人脸") {
+                        Text("人脸签到请到学习通完成，知课不代签。")
+                            .foregroundStyle(ZK.warning)
+                    }
+                }
+                Section("本人填写（不自动填充）") {
+                    TextField("签到码（无则留空）", text: $code)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled(true)
+                    TextField("手势（如 12369，无则留空）", text: $gesture)
+                        .keyboardType(.numberPad)
+                    TextField("验证码令牌（无则留空）", text: $captcha)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled(true)
+                    Toggle("附带真实位置", isOn: $useLocation).tint(ZK.primary)
+                    PhotosPicker(selection: $photoItem, matching: .images) {
+                        Label(photoData == nil ? "选择签到照片" : "已选照片（点按更换）",
+                              systemImage: "photo")
+                    }
+                }
+                if let message {
+                    Section { Text(message).foregroundStyle(ZK.danger)
+                        .fixedSize(horizontal: false, vertical: true) }
+                }
+                Section {
+                    Button(submitting ? "提交中…" : "确认手动签到") {
+                        Task { await submit() }
+                    }
+                    .disabled(submitting || item.signKind.contains("人脸"))
+                } footer: {
+                    Text("每次签到都须本人明确操作；位置只用手机真实 GPS，不伪造不选点。结果未知时不自动重试，请到学习通核对。")
+                }
+            }
+            .scrollContentBackground(.hidden)
+            .background(ZK.background)
+            .navigationTitle("手动签到")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+            }
+            .onChange(of: photoItem) { _, newItem in
+                Task { photoData = try? await newItem?.loadTransferable(type: Data.self) }
+            }
+        }
+    }
+    private func submit() async {
+        submitting = true
+        defer { submitting = false }
+        var latitude: Double?
+        var longitude: Double?
+        if useLocation {
+            guard let coordinate = await location.requestOnce() else {
+                message = "未取到真实位置，请开启定位后重试，或到学习通签到"
+                return
+            }
+            latitude = coordinate.latitude
+            longitude = coordinate.longitude
+        }
+        do {
+            let result = try await ChaoxingService.shared.manualSign(
+                item: item, code: code.trimmingCharacters(in: .whitespaces),
+                gesture: gesture.trimmingCharacters(in: .whitespaces),
+                captcha: captcha.trimmingCharacters(in: .whitespaces),
+                latitude: latitude, longitude: longitude, photoData: photoData)
+            onDone(result)
+            dismiss()
+        } catch {
+            message = error.localizedDescription
+        }
     }
 }
 

@@ -11,12 +11,25 @@ protocol AcademicService {
     func fetchGrades() async throws -> [Grade]
     func fetchExams() async throws -> [Exam]
     func fetchFreeRooms() async throws -> [FreeRoom]
+    /// 教务通知全量（安卓 /main/showNotice 口径，上限 200 去重）。
+    func fetchNotices() async throws -> [AcademicNotice]
+    func fetchNoticeDetail(id: String) async throws -> AcademicNotice
+    /// 个人信息/学籍字段（敏感字段标记，界面默认回掩）。
+    func fetchProfile() async throws -> [ProfileField]
+    /// 四六级/等级考试行（标题-内容对）。
+    func fetchCET() async throws -> [ProfileField]
 }
 
 extension AcademicService {
     func loginAutoCaptcha(username: String, password: String) async throws {
         try await login(username: username, password: password, captcha: "")
     }
+    func fetchNotices() async throws -> [AcademicNotice] { [] }
+    func fetchNoticeDetail(id: String) async throws -> AcademicNotice {
+        AcademicNotice(id: id, title: "", dateText: "")
+    }
+    func fetchProfile() async throws -> [ProfileField] { [] }
+    func fetchCET() async throws -> [ProfileField] { [] }
 }
 
 /// 演示数据：仅单元测试/预览/模拟器截图用，正式运行走 LiveAcademicService。
@@ -67,5 +80,14 @@ struct MockAcademicService: AcademicService {
             FreeRoom(id: "r4", building: "三教", room: "102", capacity: 100, freePeriods: "3-6节"),
             FreeRoom(id: "r5", building: "实验楼", room: "201", capacity: 48, freePeriods: "7-10节")
         ]
+    }
+    func fetchNotices() async throws -> [AcademicNotice] {
+        [AcademicNotice(id: "n1", title: "演示通知：期末考试安排已发布", dateText: "2026-12-30",
+                        body: "演示正文（截图/测试数据，非真实教务通知）。")]
+    }
+    func fetchProfile() async throws -> [ProfileField] {
+        [ProfileField(label: "姓名", value: "演示学生"),
+         ProfileField(label: "学号", value: "0000000000", sensitive: true),
+         ProfileField(label: "学院", value: "演示学院")]
     }
 }

@@ -378,6 +378,81 @@ final class ZhikeTests: XCTestCase {
     }
 }
 
+final class FeatureBatchTests: XCTestCase {
+    private func grade(_ name: String, _ score: Double, _ credit: Double,
+                       term: String = "2026-2027 第1学期") -> Grade {
+        Grade(id: name, courseName: name, score: score, credit: credit, term: term)
+    }
+
+    func testGPAExcludesLevelGrades() {
+        let grades = [grade("高数", 90, 5), grade("英语", 80, 3),
+                      Grade(id: "体育", courseName: "体育", score: 0, credit: 1,
+                            term: "2026-2027 第1学期", gradeLevel: "优秀",
+                            hasNumericScore: false)]
+        let gpa = GradeAnalytics.gpa(grades)
+        XCTAssertNotNil(gpa)
+        XCTAssertEqual(gpa ?? 0, (4.0 * 5 + 3.0 * 3) / 8, accuracy: 0.001)
+        XCTAssertNil(GradeAnalytics.gpa([]))
+    }
+
+    func testTrendDistributionTraining() {
+        let grades = [grade("高数", 92, 5, term: "2026-2027 第1学期"),
+                      grade("英语", 55, 3, term: "2026-2027 第2学期"),
+                      grade("物理", 75, 4, term: "2026-2027 第2学期")]
+        XCTAssertEqual(GradeAnalytics.termAverages(grades).count, 2)
+        let dist = GradeAnalytics.distribution(grades)
+        XCTAssertEqual(dist.first { $0.label == "90+" }?.count, 1)
+        XCTAssertEqual(dist.first { $0.label == "<60" }?.count, 1)
+        let summary = GradeAnalytics.trainingSummary(grades: grades, courses: [])
+        XCTAssertEqual(summary.passedCount, 2)
+        XCTAssertEqual(summary.failedCount, 1)
+        XCTAssertEqual(summary.earnedCredit, 9, accuracy: 0.001)
+        XCTAssertTrue(summary.partial)
+    }
+
+    func testGlobalSearchAndReminderPlan() {
+        let courses = [Course(id: "c1", name: "高等数学", teacher: "示例教师", room: "一教301",
+                              weekday: 1, startPeriod: 1, endPeriod: 2, weeks: "1-16周", colorIndex: 0)]
+        let hits = GlobalSearch.search(query: "高数", courses: courses, grades: [], exams: [])
+        XCTAssertTrue(hits.contains { $0.kind == "课程" })
+        XCTAssertTrue(GlobalSearch.search(query: "  ", courses: courses, grades: [], exams: []).isEmpty)
+        let now = Date()
+        let items = [
+            ChaoxingItem(id: "a", kind: "作业", courseName: "高数", title: "作业1",
+                         deadline: now.addingTimeInterval(3 * 86400)),
+            ChaoxingItem(id: "b", kind: "作业", courseName: "高数", title: "已忽略",
+                         deadline: now.addingTimeInterval(3 * 86400), ignored: true),
+            ChaoxingItem(id: "c", kind: "作业", courseName: "高数", title: "逾期久",
+                         deadline: now.addingTimeInterval(-20 * 86400))
+        ]
+        XCTAssertEqual(ReminderPlan.homeworkFireDates(items: items, now: now).map(\.item.id), ["a"])
+    }
+
+    func testNoticeParsingDedupAndProfileMask() {
+        let json: [Any] = [["1", "通知甲", "2026-12-30", 1], ["1", "通知甲", "2026-12-30", 2],
+                           ["2", "通知乙", "2026-12-29", 3], ["3", "", "2026-12-29", 4]]
+        let notices = LiveAcademicService.parseNotices(json)
+        XCTAssertEqual(notices.map(\.id), ["1", "2"])
+        let field = ProfileField(label: "学号", value: "2026000001", sensitive: true)
+        XCTAssertFalse(field.maskedValue.contains("2026000001"))
+        XCTAssertTrue(field.maskedValue.hasPrefix("2"))
+    }
+
+    func testNotificationBudgetWithin64() {
+        XCTAssertTrue(NotificationBudget.isWithinCap)
+        XCTAssertLessThanOrEqual(
+            NotificationBudget.classCap + NotificationBudget.examCap
+                + NotificationBudget.homeworkCap, 56)
+    }
+
+    func testElectricityThresholds() {
+        XCTAssertTrue(ElectricityRecord(kind: "lighting", value: 9.13).isLow)
+        XCTAssertFalse(ElectricityRecord(kind: "lighting", value: 10).isLow)
+        XCTAssertTrue(ElectricityRecord(kind: "aircon", value: 19.62).isLow)
+        XCTAssertFalse(ElectricityRecord(kind: "aircon", value: nil).isLow)
+    }
+}
+
 /// 第一次 fetchCourses 慢且返回旧数据，之后返回新数据，用于验证 refresh 竞态守卫。
 private final class SlowFirstFetchService: AcademicService {
     private let lock = NSLock()

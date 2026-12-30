@@ -44,6 +44,8 @@ struct ContentView: View {
         _showLogin = State(initialValue: page == .login)
     }
     @State private var showNotifications = false
+    @State private var showWeather = false
+    @StateObject private var locationProvider = LocationProvider()
     /// 检查到的新版本（非 nil 时弹窗引导去 SideStore/AltStore 更新）。
     @State private var availableUpdate: AvailableUpdate?
     /// 更新相关操作反馈（复制成功/打开失败），单独弹窗如实告知。
@@ -83,6 +85,21 @@ struct ContentView: View {
         .sensoryFeedback(.impact(weight: .light), trigger: refreshTapCount) { _, _ in state.hapticsEnabled }
         .sheet(isPresented: $showLogin) { LoginView() }
         .sheet(isPresented: $showNotifications) { notificationSheet }
+        .sheet(isPresented: $showWeather) {
+            NavigationStack {
+                WeatherView(snapshot: state.weather, message: state.weatherMessage,
+                            onRefresh: { await state.refreshWeather(location: locationProvider) })
+                    .navigationTitle("天气")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("完成") { showWeather = false }
+                        }
+                    }
+            }
+            .environmentObject(state)
+            .task { await state.refreshWeather(location: locationProvider) }
+        }
         // 启动即复核通知权限（G9）：权限已被系统关闭则提醒开关回弹；
         // 同时节流检查新版本、启动前台自动同步（已登录时）。
         .task {
@@ -97,6 +114,14 @@ struct ContentView: View {
                 Task { await refreshNotificationStatus() }
                 Task { await checkForUpdate() }
                 state.startAutoSync()
+                // 通知64条上限滚动补齐：回前台重排最近一批防断档。
+                if state.isLoggedIn {
+                    Task {
+                        await state.rescheduleClassReminders()
+                        await state.rescheduleExamReminders()
+                        await state.rescheduleHomeworkReminders()
+                    }
+                }
             } else if phase == .background {
                 state.stopAutoSync()
             }
@@ -308,7 +333,8 @@ struct ContentView: View {
         case "grades": tab = .grades
         case "schedule": tab = .schedule
         case "overview": tab = .overview
-        default: break // exams/settings 由更多页 sheet 内嵌展示
+        case "weather": showWeather = true
+        default: tab = .more // 其余功能入口在更多页（真实入口，不假跳转）
         }
     }
 
@@ -382,10 +408,10 @@ struct ContentView: View {
                 .frame(width: 44, height: 44)
                 .zhikeGlass(in: Circle())
                 .overlay(alignment: .topTrailing) {
-                    // 角标口径：有近期（7 天内）考试显示红色数字角标；
-                    // 无近期考试但提醒开着且权限被拒，显示红点示警。
-                    if nearExamCount > 0 {
-                        Text(nearExamCount > 9 ? "9+" : "\(nearExamCount)")
+                    // 角标口径：未读通知数 + 近7天考试数红色数字角标；
+                    // 无角标但提醒开着且权限被拒，显示红点示警。
+                    if bellBadgeCount > 0 {
+                        Text(bellBadgeCount > 9 ? "9+" : "\(bellBadgeCount)")
                             .font(.caption2.bold()).foregroundStyle(.white)
                             .padding(.horizontal, 5).padding(.vertical, 1)
                             .background(ZK.danger, in: Capsule())
@@ -397,9 +423,7 @@ struct ContentView: View {
                     }
                 }
         }
-        .accessibilityLabel(nearExamCount > 0
-                            ? "通知状态，近 7 天有 \(nearExamCount) 场考试"
-                            : "通知状态")
+        .accessibilityLabel("通知中心，未读 \(state.isLoggedIn ? state.unreadNoticeCount : 0) 条，近 7 天有 \(nearExamCount) 场考试")
     }
 
     private var notificationIcon: String {
@@ -434,59 +458,74 @@ struct ContentView: View {
         return state.exams.filter { $0.date >= now && $0.date <= horizon }.count
     }
 
-    /// 铃铛打开的是真实的通知状态：提醒开关、提前量、系统权限与近期考试数，
+    private var bellBadgeCount: Int {
+        guard state.isLoggedIn else { return 0 }
+        return state.unreadNoticeCount + nearExamCount
+    }
+
+    /// 铃铛打开通知中心：教务通知全量+变动留档（NoticesView）+ 提醒状态区。
     /// 并给出对应的下一步操作（申请授权 / 去系统设置 / 去「更多」调整）。
     private var notificationSheet: some View {
         NavigationStack {
-            List {
-                Section("上课提醒") {
-                    LabeledContent("提醒", value: state.classReminder ? "已开启" : "已关闭")
-                    LabeledContent("提前时间", value: "\(state.reminderMinutes) 分钟")
-                    LabeledContent("系统通知权限", value: notificationStatusText)
-                    if state.classReminder && notificationStatus == .denied {
-                        Label("提醒已开启，但系统通知权限被关闭，上课前不会收到通知。",
-                              systemImage: "exclamationmark.triangle")
-                            .font(.subheadline).foregroundStyle(.orange)
+            VStack(spacing: 0) {
+                if state.isLoggedIn && state.noticesEnabled {
+                    NoticesView(notices: state.notices,
+                                onRefresh: { await state.refreshNotices() },
+                                onMarkRead: { state.markNoticeRead($0) })
+                } else {
+                    List {
+                        Section("通知中心") {
+                            Text(state.isLoggedIn
+                                 ? "通知中心已在设置中关闭"
+                                 : "登录教务后查看通知中心")
+                                .foregroundStyle(ZK.textSecondary)
+                        }
                     }
                 }
-                Section("近期考试") {
-                    LabeledContent("未考场次", value: "\(upcomingExamCount) 场")
-                    LabeledContent("近 7 天", value: "\(nearExamCount) 场")
-                    LabeledContent("考试提醒",
-                                   value: state.examReminderDays == 0
-                                       ? "考试当天" : "提前 \(state.examReminderDays) 天")
-                }
-                Section {
-                    if notificationStatus == .notDetermined {
-                        Button("申请通知权限") {
+                Divider()
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("上课提醒\(state.classReminder ? "已开启" : "已关闭") · 提前\(state.reminderMinutes)分钟")
+                            .font(.caption).foregroundStyle(ZK.textSecondary)
+                        Text("通知权限：\(notificationStatusText) · 近7天考试 \(nearExamCount) 场")
+                            .font(.caption).foregroundStyle(ZK.textSecondary)
+                    }
+                    Spacer()
+                    if notificationStatus == .denied {
+                        Button("去开启") {
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                UIApplication.shared.open(url)
+                            }
+                        }.font(.caption.bold())
+                    } else if notificationStatus == .notDetermined {
+                        Button("申请权限") {
                             Task {
                                 _ = await NotificationManager.requestAuthorization()
                                 await refreshNotificationStatus()
                             }
-                        }
-                    } else if notificationStatus == .denied {
-                        Button("去系统设置开启通知") {
-                            if let url = URL(string: UIApplication.openSettingsURLString) {
-                                UIApplication.shared.open(url)
-                            }
-                        }
+                        }.font(.caption.bold())
                     }
-                    Button("去「更多」调整提醒设置") {
+                    Button("提醒设置") {
                         showNotifications = false
                         tab = .more
-                    }
+                    }.font(.caption.bold())
                 }
+                .padding(.horizontal).padding(.vertical, 10)
+                .background(.ultraThinMaterial)
             }
-            .navigationTitle("通知")
+            .navigationTitle("通知中心")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { showNotifications = false }
                 }
             }
-            .task { await refreshNotificationStatus() }
+            .task {
+                await refreshNotificationStatus()
+                await state.refreshNotices()
+            }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.large])
     }
 
     private func refreshNotificationStatus() async {

@@ -13,17 +13,17 @@
       "name": "知课",
       "bundleIdentifier": "com.zhike.app",
       "developerName": "阔海",
-      "subtitle": "课表 · 成绩 · 考试 · 空闲教室",
-      "localizedDescription": "知课 iOS 版：课表、成绩（学分加权平均分）、考试、空闲教室，登录教务后本地缓存先画、自动同步，支持上课/考试提醒、桌面小组件与灵动岛上课进度，Face ID 解锁登录，iPhone / iPad 自适应布局，最低 iOS 17.0。\n本源分发的是未签名 IPA，需用 SideStore / AltStore 以自己的 Apple ID 重签名安装，免费账号 7 天需续签。学习通、校园服务（电费等）、天气尚未移植到 iOS 版。",
+      "subtitle": "课表 · 成绩 · 考试 · 学习通 · 天气电费",
+      "localizedDescription": "知课 iOS 版：课表/成绩/考试/空闲教室/通知中心/学分培养/个人信息/学期报告，学习通只读与手动签到（不自动答题代签），天气与电费只读跳官方，灵动岛/小组件/Face ID，iPhone/iPad 自适应，最低 iOS 17.0。\n本源为未签名 IPA，需 SideStore/AltStore 以自己的 Apple ID 重签名，免费账号 7 天续签。",
       "iconURL": "https://raw.githubusercontent.com/PWHbut/zhike-ios/main/Zhike/Resources/Assets.xcassets/AppIcon.appiconset/icon-1024.png",
       "tintColor": "#2F6BFF",
       "category": "utilities",
       "versions": [
         {
-          "version": "0.4.0",
-          "date": "2026-12-30T11:02:14+08:00",
-          "localizedDescription": "知课 iOS v0.4.0\n\n新增：\n· 应用内更新检查：启动/回前台自动检查新版本（24 小时一次，可在设置关闭），有新版弹窗告知。iOS 不能在 App 内覆盖安装，请到 SideStore / AltStore 更新（已添加知课源则直接更新，未添加先添加源）。\n· 前台自动同步：登录后在前台每 3 分钟自动同步教务（可在设置关闭），手动刷新照常可用。\n· 教务变动告知：课表/成绩/考试有新增或变更时弹窗告知具体条数并自动写入本地，无需确认；教务异常返回为空时隔离保留本地数据并提示，不会被空数据冲掉。\n\n说明：\n· 未签名 IPA，需用 SideStore / AltStore 以自己的 Apple ID 重签名安装，免费账号 7 天需续签。\n· 最低 iOS 17.0，支持 iPhone / iPad。\n· 学习通、校园服务（电费等）、天气尚未移植到 iOS 版。",
-          "downloadURL": "https://github.com/PWHbut/zhike-ios/releases/download/v0.4.0/Zhike-0.4.0-unsigned.ipa",
+          "version": "0.5.0",
+          "date": "2026-12-30T11:40:00+08:00",
+          "localizedDescription": "知课 iOS v0.5.0\n\n新增：通知中心、全局搜索、课表切周筛选、成绩5KPI/趋势/分布、学分培养、个人信息自测、学期报告、小组件五种、天气、电费只读跳官方、乐校通扫码、学习通只读与手动签到（守边界）。提醒按 iOS 64 条上限滚动排程。\n\n说明：未签名 IPA，SideStore/AltStore 重签名安装，免费账号7天续签；最低 iOS 17.0。",
+          "downloadURL": "https://github.com/PWHbut/zhike-ios/releases/download/v0.5.0/Zhike-0.5.0-unsigned.ipa",
           "minOSVersion": "17.0"
         }
       ],
@@ -32,7 +32,10 @@
           "com.apple.security.application-groups"
         ],
         "privacy": {
-          "NSFaceIDUsageDescription": "使用 Face ID 快速登录知课"
+          "NSFaceIDUsageDescription": "使用 Face ID 快速登录知课",
+          "NSLocationWhenInUseUsageDescription": "用于天气与学习通手动位置签到（只用真实位置）",
+          "NSCameraUsageDescription": "用于学习通手动扫码/拍照签到与乐校通扫码",
+          "NSPhotoLibraryUsageDescription": "用于学习通手动拍照签到时选取照片"
         }
       }
     }

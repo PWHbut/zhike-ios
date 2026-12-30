@@ -110,6 +110,38 @@ final class AppState: ObservableObject {
             if !autoSyncEnabled { stopAutoSync() }
         }
     }
+    // 第二/三批功能开关（新功能带开关，默认开，本地选择至上）：
+    @Published var weatherEnabled: Bool = true {
+        didSet { defaults.set(weatherEnabled, forKey: Keys.weatherEnabled) }
+    }
+    @Published var electricityEnabled: Bool = true {
+        didSet { defaults.set(electricityEnabled, forKey: Keys.electricityEnabled) }
+    }
+    @Published var chaoxingEnabled: Bool = true {
+        didSet { defaults.set(chaoxingEnabled, forKey: Keys.chaoxingEnabled) }
+    }
+    @Published var noticesEnabled: Bool = true {
+        didSet { defaults.set(noticesEnabled, forKey: Keys.noticesEnabled) }
+    }
+    /// 作业截止提醒开关（默认开；忽略的作业不提醒，逾期超14天不排）。
+    @Published var homeworkReminder: Bool = true {
+        didSet { defaults.set(homeworkReminder, forKey: Keys.homeworkReminder) }
+    }
+    /// 新成绩/教务变动本地通知开关（默认开；未授权不排不假装）。
+    @Published var changeReminder: Bool = true {
+        didSet { defaults.set(changeReminder, forKey: Keys.changeReminder) }
+    }
+
+    /// 通知中心：教务通知 + 变动留档（本地持久化，未读数供铃铛角标）。
+    @Published var notices: [AcademicNotice] = []
+    @Published var profileFields: [ProfileField] = []
+    @Published var cetFields: [ProfileField] = []
+    @Published var chaoxingItems: [ChaoxingItem] = []
+    @Published var chaoxingMessage: String?
+    @Published var weather: WeatherSnapshot?
+    @Published var weatherMessage: String?
+    var unreadNoticeCount: Int { notices.filter { !$0.isRead }.count }
+
     /// 教务变动告知文案：refresh 前后 diff 课表/成绩/考试，
     /// 有新增/变更/减少时写入具体条数，ContentView 弹窗告知；
     /// 数据已正常写入本地、不需用户确认，弹窗关闭后由界面清 nil。
@@ -127,7 +159,17 @@ final class AppState: ObservableObject {
         static let examReminderDays = "zk.examReminderDays"
         static let updateCheckEnabled = "zk.updateCheckEnabled"
         static let autoSyncEnabled = "zk.autoSyncEnabled"
+        static let weatherEnabled = "zk.weatherEnabled"
+        static let electricityEnabled = "zk.electricityEnabled"
+        static let chaoxingEnabled = "zk.chaoxingEnabled"
+        static let noticesEnabled = "zk.noticesEnabled"
+        static let homeworkReminder = "zk.homeworkReminder"
+        static let changeReminder = "zk.changeReminder"
+        static let notices = "zk.notices.v1"
+        static let chaoxingItems = "zk.chaoxingItems.v1"
+        static let weatherCache = "zk.weather.v1"
         static let widgetCourses = "zk.courses"
+        static let widgetExams = "zk.exams"
         static let widgetSuite = "group.com.zhike.app"
         static let cache = "zk.cache.v1"
     }
@@ -173,6 +215,9 @@ final class AppState: ObservableObject {
             examReminderDays = 1
             updateCheckEnabled = true
             autoSyncEnabled = true
+            weatherEnabled = true; electricityEnabled = true
+            chaoxingEnabled = true; noticesEnabled = true
+            homeworkReminder = true; changeReminder = true
             pendingCache = nil
             username = screenshotPage == .login ? "" : "演示账号"
             return
@@ -196,6 +241,15 @@ final class AppState: ObservableObject {
         examReminderDays = min(max(defaults.object(forKey: Keys.examReminderDays) as? Int ?? 1, 0), 7)
         updateCheckEnabled = defaults.object(forKey: Keys.updateCheckEnabled) as? Bool ?? true
         autoSyncEnabled = defaults.object(forKey: Keys.autoSyncEnabled) as? Bool ?? true
+        weatherEnabled = defaults.object(forKey: Keys.weatherEnabled) as? Bool ?? true
+        electricityEnabled = defaults.object(forKey: Keys.electricityEnabled) as? Bool ?? true
+        chaoxingEnabled = defaults.object(forKey: Keys.chaoxingEnabled) as? Bool ?? true
+        noticesEnabled = defaults.object(forKey: Keys.noticesEnabled) as? Bool ?? true
+        homeworkReminder = defaults.object(forKey: Keys.homeworkReminder) as? Bool ?? true
+        changeReminder = defaults.object(forKey: Keys.changeReminder) as? Bool ?? true
+        // 通知/学习通/天气本地缓存先扣住不发布（同 S2：未登录不渲染），
+        // 登录成功后在 refreshNotices 等入口恢复；此处仅解码校验不赋值。
+        _ = Self.decode([AcademicNotice].self, defaults: defaults, key: Keys.notices)
 
         // 只预填学号、暴露"有已保存凭据"，不自动登录（否则绕过解锁登录）。
         // 缓存只读进 pendingCache 不发布（S2），未登录不渲染上次的课表/成绩/考试。
@@ -304,8 +358,10 @@ final class AppState: ObservableObject {
         loginErrorMessage = nil
         showLoginPrompt = false
         courses = []; grades = []; exams = []; freeRooms = []
+        notices = []; profileFields = []; cetFields = []
         pendingCache = nil
         defaults.removeObject(forKey: Keys.cache)
+        defaults.removeObject(forKey: Keys.notices)
         // 凭据保留：以 Keychain 实际内容为准回填预填学号与入口可见性。
         if let saved = KeychainStore.load(service: keychainService) {
             username = saved.username
@@ -408,6 +464,8 @@ final class AppState: ObservableObject {
                 await rescheduleClassReminders()
                 // 考试提醒随刷新重排（内部自查授权，未授权不排不假装）。
                 await rescheduleExamReminders()
+                // 通知中心随同步更新（失败保留本地，不影响主同步结果）。
+                await refreshNotices()
             }
         }
         // 变动告知：数据已正常写入本地（上面逐域赋值 + saveCache），
@@ -415,6 +473,7 @@ final class AppState: ObservableObject {
         if !sessionExpired, !changeParts.isEmpty {
             changeNotice = "教务数据有变动：\n" + changeParts.joined(separator: "\n")
                 + "\n已自动写入本地，无需确认。"
+            appendChangeLog(changeParts.joined(separator: "；"))
         }
         if sessionExpired {
             // 会话失效（G5）：落回未登录态（各页随即只显示登录引导、不渲染
@@ -586,7 +645,8 @@ final class AppState: ObservableObject {
         let status = await NotificationManager.authorizationStatus()
         guard generation == reminderGeneration, classReminder, isLoggedIn,
               NotificationManager.isAuthorized(status) else { return }
-        for item in CourseSchedule.upcomingStarts(courses: courses, from: Date(), days: 7) {
+        for item in CourseSchedule.upcomingStarts(courses: courses, from: Date(), days: 7)
+            .prefix(NotificationBudget.classCap) {
             await NotificationManager.scheduleClassReminder(course: item.course, start: item.start,
                                                       minutesBefore: reminderMinutes)
         }
@@ -601,7 +661,7 @@ final class AppState: ObservableObject {
     /// 排期条件：已登录且通知已授权（上课提醒开着必然已授权；上课提醒关
     /// 但权限仍在时考试提醒照常排）。未授权只清不排，不假装已排。
     /// 提前时刻已过的考试跳过（不补发即时通知，避免每次刷新重复打扰）；
-    /// 只排最近 20 场，给上课提醒留足系统 64 条待发配额。
+    /// 只排最近 10 场（NotificationBudget：课程36+考试10+作业10≤56，留余量防超 iOS 64 条上限；回前台/同步后滚动补齐）。
     func rescheduleExamReminders() async {
         // 截图模式不碰真实通知中心（演示数据不产生真实提醒）。
         guard screenshotPage == nil else { return }
@@ -619,7 +679,7 @@ final class AppState: ObservableObject {
         let lead = TimeInterval(examReminderDays) * 24 * 60 * 60
         let upcoming = exams.filter { $0.date > now }
             .sorted { $0.date < $1.date }
-            .prefix(20)
+            .prefix(NotificationBudget.examCap)
         for exam in upcoming {
             let fire = exam.date.addingTimeInterval(-lead)
             guard fire > now else { continue }
@@ -650,6 +710,9 @@ final class AppState: ObservableObject {
             return
         }
         shared.set(data, forKey: Keys.widgetCourses)
+        if let examData = try? JSONEncoder().encode(exams) {
+            shared.set(examData, forKey: Keys.widgetExams)
+        }
         shared.set(Date().timeIntervalSince1970, forKey: "zk.sharedAt")
         // 回读校验：App Group entitlement 缺失时写入会静默丢失，这里如实暴露。
         widgetShareOK = shared.data(forKey: Keys.widgetCourses) == data
@@ -659,9 +722,179 @@ final class AppState: ObservableObject {
     private func clearWidgetShared() {
         guard let shared = UserDefaults(suiteName: Keys.widgetSuite) else { return }
         shared.removeObject(forKey: Keys.widgetCourses)
+        shared.removeObject(forKey: Keys.widgetExams)
         shared.removeObject(forKey: "zk.sharedAt")
         widgetShareOK = nil
         WidgetCenter.shared.reloadAllTimelines()
+    }
+
+    // MARK: - 通知中心 / 个人信息 / 学习通 / 天气（第二/三批）
+
+    private static func decode<T: Decodable>(_ type: T.Type, defaults: UserDefaults,
+                                             key: String) -> T? {
+        guard let data = defaults.data(forKey: key) else { return nil }
+        return try? JSONDecoder().decode(type, from: data)
+    }
+
+    private func persist<T: Encodable>(_ value: T, key: String) {
+        if let data = try? JSONEncoder().encode(value) { defaults.set(data, forKey: key) }
+    }
+
+    /// 拉教务通知并与变动留档合并（上限200去重，已读状态保留）。
+    func refreshNotices() async {
+        guard isLoggedIn, noticesEnabled else { return }
+        if screenshotPage != nil {
+            notices = (try? await service.fetchNotices()) ?? []
+            return
+        }
+        do {
+            let fetched = try await service.fetchNotices()
+            let readIDs = Set(notices.filter(\.isRead).map(\.id))
+            let logs = notices.filter(\.isChangeLog)
+            var merged = fetched.map { notice -> AcademicNotice in
+                var n = notice
+                n.isRead = readIDs.contains(n.id)
+                n.body = notices.first { $0.id == n.id }?.body ?? n.body
+                return n
+            }
+            merged += logs.filter { log in !merged.contains { $0.id == log.id } }
+            notices = Array(merged.prefix(200))
+            persist(notices, key: Keys.notices)
+        } catch {
+            // 失败保留本地通知，不清空、不刷屏报错（通知页下拉时由页面提示）。
+            if notices.isEmpty {
+                notices = Self.decode([AcademicNotice].self, defaults: defaults,
+                                      key: Keys.notices) ?? []
+            }
+        }
+    }
+
+    func markNoticeRead(_ id: String) {
+        guard let index = notices.firstIndex(where: { $0.id == id }) else { return }
+        notices[index].isRead = true
+        persist(notices, key: Keys.notices)
+        Task { await loadNoticeDetail(id: id) }
+    }
+
+    func loadNoticeDetail(id: String) async {
+        guard isLoggedIn, let index = notices.firstIndex(where: { $0.id == id }),
+              !notices[index].isChangeLog, notices[index].body.isEmpty else { return }
+        if let detail = try? await service.fetchNoticeDetail(id: id) {
+            notices[index].body = detail.body
+            notices[index].attachment = detail.attachment
+            if !detail.title.isEmpty { notices[index].title = detail.title }
+            persist(notices, key: Keys.notices)
+        }
+    }
+
+    /// 变动留档进通知中心（上限50条，同安卓）+ 可选本地通知。
+    func appendChangeLog(_ text: String) {
+        let entry = AcademicNotice(
+            id: "change-\(Int(Date().timeIntervalSince1970))",
+            title: "教务数据变动", dateText: ZKFormat.dateTime(Date()),
+            body: text, isRead: false, isChangeLog: true)
+        notices = Array(([entry] + notices).prefix(200))
+        persist(notices, key: Keys.notices)
+        if changeReminder, screenshotPage == nil {
+            Task { await Self.postLocalNotice(title: "教务数据变动", body: text) }
+        }
+    }
+
+    private static func postLocalNotice(title: String, body: String) async {
+        let center = UNUserNotificationCenter.current()
+        let status = await NotificationManager.authorizationStatus()
+        guard NotificationManager.isAuthorized(status) else { return }
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        let request = UNNotificationRequest(
+            identifier: "zk.change.\(Int(Date().timeIntervalSince1970))",
+            content: content,
+            trigger: UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false))
+        try? await center.add(request)
+    }
+
+    func refreshProfile() async {
+        guard isLoggedIn else { return }
+        profileFields = (try? await service.fetchProfile()) ?? profileFields
+        cetFields = (try? await service.fetchCET()) ?? cetFields
+    }
+
+    /// 学习通只读同步：失败保留上次条目并如实提示（限流冷却口径）。
+    func refreshChaoxing() async {
+        guard chaoxingEnabled, screenshotPage == nil else { return }
+        do {
+            let fetched = try await ChaoxingService.shared.fetchItems()
+            let ignoredIDs = Set(chaoxingItems.filter(\.ignored).map(\.id))
+            chaoxingItems = fetched.map { item in
+                var copy = item
+                copy.ignored = ignoredIDs.contains(copy.id)
+                return copy
+            }
+            chaoxingMessage = nil
+            persist(chaoxingItems, key: Keys.chaoxingItems)
+            await rescheduleHomeworkReminders()
+        } catch {
+            chaoxingMessage = error.localizedDescription + "（已保留上次数据）"
+            if chaoxingItems.isEmpty {
+                chaoxingItems = Self.decode([ChaoxingItem].self, defaults: defaults,
+                                            key: Keys.chaoxingItems) ?? []
+            }
+        }
+    }
+
+    func toggleChaoxingIgnore(_ id: String) {
+        guard let index = chaoxingItems.firstIndex(where: { $0.id == id }) else { return }
+        chaoxingItems[index].ignored.toggle()
+        persist(chaoxingItems, key: Keys.chaoxingItems)
+        Task { await rescheduleHomeworkReminders() }
+    }
+
+    /// 作业截止提醒：提前24h，忽略/逾期超14天不排（ReminderPlan 纯计算）。
+    func rescheduleHomeworkReminders() async {
+        guard screenshotPage == nil else { return }
+        let center = UNUserNotificationCenter.current()
+        let pending = await center.pendingNotificationRequests()
+        let stale = pending.map(\.identifier).filter { $0.hasPrefix("zk.homework.") }
+        if !stale.isEmpty { center.removePendingNotificationRequests(withIdentifiers: stale) }
+        guard homeworkReminder, chaoxingEnabled else { return }
+        let status = await NotificationManager.authorizationStatus()
+        guard NotificationManager.isAuthorized(status) else { return }
+        for plan in ReminderPlan.homeworkFireDates(items: chaoxingItems).prefix(NotificationBudget.homeworkCap) {
+            let content = UNMutableNotificationContent()
+            content.title = "作业截止提醒：\(plan.item.title)"
+            content.body = plan.item.courseName
+            content.sound = .default
+            let comps = Calendar.current.dateComponents(
+                [.year, .month, .day, .hour, .minute], from: plan.fire)
+            let request = UNNotificationRequest(
+                identifier: "zk.homework.\(plan.item.id)", content: content,
+                trigger: UNCalendarNotificationTrigger(dateMatching: comps, repeats: false))
+            try? await center.add(request)
+        }
+    }
+
+    /// 天气刷新：定位失败如实提示并保留缓存，不编造位置。
+    func refreshWeather(location: LocationProvider) async {
+        guard weatherEnabled else { return }
+        if weather == nil {
+            weather = Self.decode(WeatherSnapshot.self, defaults: defaults, key: Keys.weatherCache)
+        }
+        guard let coordinate = await location.requestOnce() else {
+            weatherMessage = "定位未开启或暂未取到位置，已保留上次天气；请在系统设置允许定位后重试"
+            return
+        }
+        do {
+            let snapshot = try await WeatherService.fetch(
+                latitude: coordinate.latitude, longitude: coordinate.longitude,
+                placeName: "当前位置")
+            weather = snapshot
+            weatherMessage = nil
+            persist(snapshot, key: Keys.weatherCache)
+        } catch {
+            weatherMessage = error.localizedDescription + "（已保留上次天气）"
+        }
     }
 
     var todayCourses: [Course] {
