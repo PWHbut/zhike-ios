@@ -21,10 +21,11 @@
       "versions": [
         {
           "version": "0.7.0",
-          "buildVersion": "5",
+          "buildVersion": "6",
           "date": "2026-12-30T13:00:00+08:00",
           "localizedDescription": "知课 iOS v0.7.0\n\n全部 partial 补齐：课表列表视图/学年学期筛选/课程笔记/调课标记、培养方案解析接入修读树与沙盘、选课只读页、天气 AQI/分钟降水/生活指数/日出日落弧/风力罗盘、时间轴、提醒中心、设置搜索定位高亮、乐校通付款码入口、教务课颜色自定义与恢复默认。新功能均带设置开关默认开。\n\n说明：未签名 IPA，SideStore/AltStore 重签名安装，免费账号7天续签；最低 iOS 17.0。待真机验证。",
           "downloadURL": "https://github.com/PWHbut/zhike-ios/releases/download/v0.7.0/Zhike-0.7.0-unsigned.ipa",
+          "size": 2839916,
           "minOSVersion": "17.0"
         },
         {
