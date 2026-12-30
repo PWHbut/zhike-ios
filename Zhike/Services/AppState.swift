@@ -587,7 +587,7 @@ final class AppState: ObservableObject {
         guard generation == reminderGeneration, classReminder, isLoggedIn,
               NotificationManager.isAuthorized(status) else { return }
         for item in CourseSchedule.upcomingStarts(courses: courses, from: Date(), days: 7) {
-            NotificationManager.scheduleClassReminder(course: item.course, start: item.start,
+            await NotificationManager.scheduleClassReminder(course: item.course, start: item.start,
                                                       minutesBefore: reminderMinutes)
         }
     }
@@ -636,7 +636,7 @@ final class AppState: ObservableObject {
             let request = UNNotificationRequest(
                 identifier: "\(Self.examReminderPrefix)\(exam.id)",
                 content: content, trigger: trigger)
-            center.add(request)
+            try? await center.add(request)
         }
     }
 

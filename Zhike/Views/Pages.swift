@@ -274,7 +274,7 @@ struct OverviewView: View {
         state.exams.filter { $0.date >= Date() }.sorted { $0.date < $1.date }
     }
     private var currentWeek: Int { CourseSchedule.currentWeek() }
-    private var weekdayNames = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+    private var weekdayNames: [String] { ["周一", "周二", "周三", "周四", "周五", "周六", "周日"] }
 
     /// 今天下一节（含正在上的课）：结束时刻还没过的第一节。
     private var nextCourse: (course: Course, start: Date, ongoing: Bool)? {
@@ -487,7 +487,7 @@ struct ScheduleView: View {
     @Environment(\.scenePhase) private var scenePhase
     /// 突出本周（默认开）：本周不上的课弱化并标注，不隐藏，避免误以为没课。
     @State private var highlightCurrentWeek = true
-    private let names = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+    private var names: [String] { ["周一", "周二", "周三", "周四", "周五", "周六", "周日"] }
     private var currentWeek: Int { CourseSchedule.currentWeek() }
     @State private var notificationStatus: UNAuthorizationStatus = .notDetermined
     var body: some View {
@@ -574,7 +574,7 @@ struct WeekGridView: View {
     @ScaledMetric(relativeTo: .caption) private var railWidth: CGFloat = 48
     @ScaledMetric(relativeTo: .subheadline) private var headerHeight: CGFloat = 38
     @ScaledMetric(relativeTo: .caption) private var rowHeight: CGFloat = 66
-    private let spacing: CGFloat = 6
+    private var spacing: CGFloat { 6 }
     @ScaledMetric(relativeTo: .caption) private var minColumnWidth: CGFloat = 112
     @ScaledMetric(relativeTo: .caption) private var maxColumnWidth: CGFloat = 180
 

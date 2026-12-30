@@ -22,7 +22,7 @@ enum NotificationManager {
 
     /// 上课前本地通知（提前分钟数由设置决定，默认 15 分钟）。
     /// 触发时刻已过则不排。
-    static func scheduleClassReminder(course: Course, start: Date, minutesBefore: Int = 15) {
+    static func scheduleClassReminder(course: Course, start: Date, minutesBefore: Int = 15) async {
         let fire = start.addingTimeInterval(TimeInterval(-max(0, minutesBefore) * 60))
         guard fire > Date() else { return }
         let content = UNMutableNotificationContent()
@@ -36,7 +36,7 @@ enum NotificationManager {
         let req = UNNotificationRequest(
             identifier: "\(classReminderPrefix)\(course.id)-\(Int(start.timeIntervalSince1970))",
             content: content, trigger: trigger)
-        UNUserNotificationCenter.current().add(req)
+        try? await UNUserNotificationCenter.current().add(req)
     }
 
     /// 只取消上课提醒（关开关/重排前调用），不动其他通知。

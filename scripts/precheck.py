@@ -11,7 +11,11 @@
   5. await 出现在 @autoclosure 里（XCTAssert*/XCTUnwrap/assert/precondition
      参数、??/&&/|| 右侧；Swift 报错 "async call in autoclosure"，
      须先取结果再断言）——2026-12-30 CI 失败的根源
-  6. YAML（project.yml、工作流）与 plist/xcprivacy、JSON 可解析；
+  6. UNUserNotificationCenter.add 须 try await（新 SDK 为 async throws，
+     裸调用编译报错）；View struct 的 private 存储属性会使合成 memberwise
+     init 变 private、外部实例化报错（须改计算属性/显式 init）
+     ——2026-12-30 CI 两错根源
+  7. YAML（project.yml、工作流）与 plist/xcprivacy、JSON 可解析；
      工作流禁止 matrix 抢跑（被取消的 job 会发失败邮件）
 退出码非 0 表示有问题，逐条打印 文件:行号。
 """
@@ -175,6 +179,46 @@ def check_async_autoclosure(code: str, path: Path) -> None:
                 "await 出现在 ??/&&/|| 右侧 @autoclosure 里，须先取结果")
 
 
+def check_notification_add(code: str, path: Path) -> None:
+    """center.add(request) 新 SDK 是 async throws，须 try? await。"""
+    for ln, line in enumerate(code.splitlines(), 1):
+        if re.search(r"\b(?:center|UNUserNotificationCenter\.current\(\))\.add\s*\(", line) \
+                and "await" not in line and "withCompletionHandler" not in line:
+            err(path, ln, "UNUserNotificationCenter.add 须 try? await（async throws）")
+
+
+def check_view_private_stored(code: str, path: Path) -> None:
+    """View struct 内 private 存储属性（非属性包装器）使合成 init 变 private。
+
+    OverviewView/ScheduleView/WeekGridView 曾因此外部实例化报错。
+    改计算属性，或给 struct 写显式 init，则放行。
+    """
+    lines = code.splitlines()
+    i = 0
+    while i < len(lines):
+        m = re.match(r"\s*(?:private\s+|fileprivate\s+)?struct\s+(\w+)\s*:\s*([^{]+)\{", lines[i])
+        if not m or "View" not in m.group(2):
+            i += 1
+            continue
+        name, start, depth, j = m.group(1), i, 0, i
+        body = []
+        while j < len(lines):
+            depth += lines[j].count("{") - lines[j].count("}")
+            body.append((j + 1, lines[j]))
+            j += 1
+            if depth <= 0:
+                break
+        if not any(re.search(r"^\s+(?:public\s+|internal\s+)?init\s*\(", l) for _, l in body):
+            d = 0
+            for ln, l in body:
+                # 只看 struct 直接成员层（进入后深度 1）
+                if d == 1 and re.match(r"\s+private\s+(?:var|let)\s+\w+\s*(?::[^={]+)?=", l):
+                    err(path, ln, f"{name} 的 private 存储属性使合成 init 变 private，"
+                                  "外部实例化报错；改计算属性或显式 init")
+                d += l.count("{") - l.count("}")
+        i = j
+
+
 # ------------------------------------------------------- 作用域/声明级检查
 TYPE_RE = re.compile(
     r"^\s*(?:(?:public|private|fileprivate|internal|open|final)\s+)*"
@@ -197,6 +241,8 @@ def check_swift(path: Path) -> None:
     code = strip_swift(src, path)
     check_brackets(code, path)
     check_async_autoclosure(code, path)
+    check_notification_add(code, path)
+    check_view_private_stored(code, path)
     lines = code.splitlines()
 
     # 被改坏的声明：func 后面不是标识符+'('（如 func defaults.removeObject(...)）
