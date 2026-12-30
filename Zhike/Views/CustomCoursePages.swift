@@ -30,35 +30,35 @@ private struct CustomCourseColorPicker: View {
     @Binding var selection: Int
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 12) {
-                ForEach(0..<CustomCourse.paletteCount, id: \.self) { index in
-                    Button {
-                        selection = index
-                    } label: {
-                        ZStack {
-                            Circle()
-                                .fill(ZK.courseColor(index))
-                                .frame(width: 36, height: 36)
-                            if selection == index {
-                                Image(systemName: "checkmark")
-                                    .font(.subheadline.bold())
-                                    .foregroundStyle(Color.white)
-                            }
-                        }
-                        .overlay {
-                            Circle()
-                                .strokeBorder(ZK.separator, lineWidth: 0.5)
-                                .frame(width: 36, height: 36)
+        // 自适应网格：一屏完整显示 12 色，不横向滚动、不溢出。
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 44), spacing: 8)],
+                  spacing: 8) {
+            ForEach(0..<CustomCourse.paletteCount, id: \.self) { index in
+                Button {
+                    selection = index
+                } label: {
+                    ZStack {
+                        Circle()
+                            .fill(ZK.courseColor(index))
+                            .frame(width: 36, height: 36)
+                        if selection == index {
+                            Image(systemName: "checkmark")
+                                .font(ZK.fontSubBold)
+                                .foregroundStyle(Color.white)
                         }
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("颜色\(customCourseColorNames[index])")
-                    .accessibilityAddTraits(selection == index ? .isSelected : [])
+                    .overlay {
+                        Circle()
+                            .strokeBorder(ZK.separator, lineWidth: 0.5)
+                            .frame(width: 36, height: 36)
+                    }
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("颜色\(customCourseColorNames[index])")
+                .accessibilityAddTraits(selection == index ? .isSelected : [])
             }
-            .padding(.vertical, 4)
         }
+        .padding(.vertical, 4)
     }
 }
 
@@ -101,7 +101,7 @@ struct CustomCoursesView: View {
                 Section {
                     Label("本地自加课数据读取失败，已保留原文备份；新增保存后将以新数据为准。",
                           systemImage: "exclamationmark.triangle.fill")
-                        .font(.subheadline)
+                        .font(ZK.fontSub)
                         .foregroundStyle(ZK.warning)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -110,7 +110,7 @@ struct CustomCoursesView: View {
                 Section {
                     Label("最近一次保存未写入本地存储，请检查设备存储空间后重试。",
                           systemImage: "exclamationmark.triangle.fill")
-                        .font(.subheadline)
+                        .font(ZK.fontSub)
                         .foregroundStyle(ZK.danger)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -238,14 +238,14 @@ struct CustomCoursesView: View {
     private var emptyState: some View {
         VStack(spacing: 10) {
             Image(systemName: "calendar.badge.plus")
-                .font(.largeTitle)
+                .font(ZK.fontPageTitle)
                 .foregroundStyle(ZK.textSecondary)
                 .accessibilityHidden(true)
             Text("还没有自加课")
-                .font(.headline)
+                .font(ZK.fontCardTitle)
                 .foregroundStyle(ZK.textPrimary)
             Text("把选修、实验、社团活动等教务课表外的安排加进来，与教务课一起显示和提醒。")
-                .font(.subheadline)
+                .font(ZK.fontSub)
                 .foregroundStyle(ZK.textSecondary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
@@ -268,40 +268,43 @@ struct CustomCoursesView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         Text(course.name)
-                            .font(.body.bold())
+                            .font(ZK.fontBodyBold)
                             .foregroundStyle(ZK.textPrimary)
                             .fixedSize(horizontal: false, vertical: true)
+                            .layoutPriority(1)
                         if !conflicts.isEmpty {
                             Text("冲突")
-                                .font(.caption2.bold())
+                                .font(ZK.fontMicroBold)
                                 .foregroundStyle(Color.white)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
                                 .background(ZK.danger, in: Capsule())
+                                .fixedSize()
                         }
                     }
                     Text(course.scheduleDescription)
-                        .font(.subheadline)
+                        .font(ZK.fontSub)
                         .foregroundStyle(ZK.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     let detail = [course.teacher, course.room, course.note]
                         .filter { !$0.isEmpty }
                         .joined(separator: " · ")
                     if !detail.isEmpty {
                         Text(detail)
-                            .font(.caption)
+                            .font(ZK.fontCaption)
                             .foregroundStyle(ZK.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     ForEach(conflicts) { conflict in
                         Text(conflict.summary)
-                            .font(.caption)
+                            .font(ZK.fontCaption)
                             .foregroundStyle(ZK.danger)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                Spacer(minLength: 0)
+                Spacer(minLength: 4)
                 Image(systemName: "chevron.right")
-                    .font(.caption.bold())
+                    .font(ZK.fontCaptionBold)
                     .foregroundStyle(ZK.textSecondary)
                     .accessibilityHidden(true)
             }
@@ -459,14 +462,33 @@ struct CustomCourseEditorView: View {
                         }
                         .pickerStyle(.menu)
                     case .canvas(let selection):
-                        LabeledContent("画布选区", value: selection.summary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("画布选区")
+                                .font(ZK.fontCaption)
+                                .foregroundStyle(ZK.textSecondary)
+                            Text(selection.summary)
+                                .font(ZK.fontSub)
+                                .foregroundStyle(ZK.textPrimary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                         ForEach(selection.spans) { span in
-                            LabeledContent(span.summary,
-                                           value: periodRangeLabel(span.startPeriod,
-                                                                   span.endPeriod))
+                            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                Text(span.summary)
+                                    .font(ZK.fontSub)
+                                    .foregroundStyle(ZK.textPrimary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .layoutPriority(1)
+                                Spacer(minLength: 8)
+                                Text(periodRangeLabel(span.startPeriod,
+                                                      span.endPeriod))
+                                    .font(ZK.fontSub)
+                                    .foregroundStyle(ZK.textSecondary)
+                                    .monospacedDigit()
+                                    .fixedSize()
+                            }
                         }
                         Text("跨天选区会按天拆成多门同名自加课；要改星期/节次请返回画布重新框选，或保存后逐门编辑。")
-                            .font(.caption)
+                            .font(ZK.fontCaption)
                             .foregroundStyle(ZK.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -504,7 +526,7 @@ struct CustomCourseEditorView: View {
                 if let validationMessage {
                     Section {
                         Label(validationMessage, systemImage: "exclamationmark.circle")
-                            .font(.subheadline)
+                            .font(ZK.fontSub)
                             .foregroundStyle(ZK.warning)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -514,7 +536,7 @@ struct CustomCourseEditorView: View {
                     Section {
                         ForEach(conflicts) { conflict in
                             Label(conflict.summary, systemImage: "exclamationmark.triangle.fill")
-                                .font(.subheadline)
+                                .font(ZK.fontSub)
                                 .foregroundStyle(ZK.danger)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -639,7 +661,7 @@ struct CanvasScheduleView: View {
     var body: some View {
         VStack(spacing: ZK.spacing) {
             Text("点选一格或拖动框选节次，可跨天；底纹为本周已有课程，保存前按所选周次检测冲突。")
-                .font(.caption)
+                .font(ZK.fontCaption)
                 .foregroundStyle(ZK.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -666,43 +688,51 @@ struct CanvasScheduleView: View {
     }
 
     private var bottomPanel: some View {
-        HStack(spacing: 12) {
+        // 摘要与按钮分两行：窄屏/大字号下按钮不挤压摘要文字。
+        VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(selection?.summary ?? "尚未选择节次")
-                    .font(.subheadline.bold())
+                    .font(ZK.fontSubBold)
                     .foregroundStyle(ZK.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
                 Text(selection.map { "将生成 \($0.spans.count) 门自加课" }
                      ?? "在上方网格点选或拖选")
-                    .font(.caption)
+                    .font(ZK.fontCaption)
                     .foregroundStyle(ZK.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer(minLength: 0)
-            if selection != nil {
-                Button("清除") { selection = nil }
-                    .font(.subheadline)
-                    .foregroundStyle(ZK.textSecondary)
+            HStack(spacing: 12) {
+                Spacer(minLength: 0)
+                if selection != nil {
+                    Button("清除") { selection = nil }
+                        .font(ZK.fontSub)
+                        .foregroundStyle(ZK.textSecondary)
+                }
+                Button("填写信息并保存") {
+                    editorSelection = selection
+                }
+                .font(ZK.fontSubBold)
+                .buttonStyle(.borderedProminent)
+                .tint(ZK.primary)
+                .disabled(selection == nil)
             }
-            Button("填写信息并保存") {
-                editorSelection = selection
-            }
-            .font(.subheadline.bold())
-            .buttonStyle(.borderedProminent)
-            .tint(ZK.primary)
-            .disabled(selection == nil)
         }
-        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
         .zkCard()
     }
 
     private var canvasGrid: some View {
         GeometryReader { geo in
-            let railWidth: CGFloat = 36
-            let headerHeight: CGFloat = 30
+            // 7 列 x 10 行按可用空间精确均分（宁小勿切）：
+            // 不设最小宽高下限，否则小屏/大字号下网格溢出压住底部面板。
             let spacing: CGFloat = 4
-            let columnWidth = max(24, (geo.size.width - railWidth - spacing * 7) / 7)
-            let rowHeight = max(24, (geo.size.height - headerHeight
-                                     - spacing * CGFloat(CustomCourse.maxPeriod))
+            let railWidth = min(44, max(32, geo.size.width * 0.11))
+            let headerHeight: CGFloat = 30
+            let columnWidth = max(0, (geo.size.width - railWidth
+                                      - spacing * 7) / 7)
+            let rowHeight = max(0, (geo.size.height - headerHeight
+                                    - spacing * CGFloat(CustomCourse.maxPeriod))
                                 / CGFloat(CustomCourse.maxPeriod))
             ZStack(alignment: .topLeading) {
                 headerRow(columnWidth: columnWidth, headerHeight: headerHeight,
@@ -752,7 +782,9 @@ struct CanvasScheduleView: View {
                            railWidth: CGFloat, spacing: CGFloat) -> some View {
         ForEach(1...7, id: \.self) { weekday in
             Text(customCourseWeekdayNames[weekday - 1])
-                .font(.caption.bold())
+                .font(ZK.fontCaptionBold)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
                 .foregroundStyle(weekday == todayWeekday ? Color.white : ZK.textPrimary)
                 .frame(width: columnWidth, height: headerHeight)
                 .background(weekday == todayWeekday ? ZK.primary : ZK.card,
@@ -771,16 +803,19 @@ struct CanvasScheduleView: View {
         ForEach(1...CustomCourse.maxPeriod, id: \.self) { period in
             VStack(spacing: 1) {
                 Text("\(period)")
-                    .font(.caption.bold())
+                    .font(ZK.fontCaptionBold)
                     .foregroundStyle(ZK.textPrimary)
                     .monospacedDigit()
-                if let start = CourseSchedule.periodStart(period: period) {
+                // 行高不足时只显示节次号，时刻不与相邻行重叠。
+                if rowHeight >= 40,
+                   let start = CourseSchedule.periodStart(period: period) {
                     Text(String(format: "%02d:%02d", start.hour, start.minute))
-                        .font(.caption2)
+                        .font(ZK.fontMicro)
                         .foregroundStyle(ZK.textSecondary)
                         .monospacedDigit()
-                        .minimumScaleFactor(0.7)
+                        .minimumScaleFactor(0.55)
                         .lineLimit(1)
+                        .frame(maxWidth: .infinity)
                 }
             }
             .frame(width: railWidth, height: rowHeight)
@@ -818,20 +853,22 @@ struct CanvasScheduleView: View {
                       : (occupiedColor?.opacity(0.18) ?? ZK.cardElevated.opacity(0.55)))
             if let occupied, period == max(1, occupied.startPeriod) {
                 Text(occupied.name)
-                    .font(.caption2.bold())
+                    .font(ZK.fontMicroBold)
                     .foregroundStyle(isSelected ? Color.white : ZK.textPrimary)
                     .multilineTextAlignment(.center)
-                    .minimumScaleFactor(0.6)
-                    .lineLimit(3)
+                    .minimumScaleFactor(0.5)
+                    .lineLimit(rowHeight < 44 ? 2 : 3)
                     .padding(2)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if isSelected {
                 Image(systemName: "checkmark")
-                    .font(.caption.bold())
+                    .font(ZK.fontCaptionBold)
                     .foregroundStyle(Color.white)
                     .accessibilityHidden(true)
             }
         }
         .frame(width: columnWidth, height: rowHeight)
+        .clipped()
         .overlay {
             if isSelected {
                 RoundedRectangle(cornerRadius: ZK.radiusSmall, style: .continuous)

@@ -521,7 +521,7 @@ private struct ZKSettingsHighlight: ViewModifier {
                                      style: .continuous)
                         .fill(ZK.primary.opacity(0.12))
                         .padding(.horizontal, -8)
-                        .padding(.vertical, 2)
+                        .padding(.vertical, -3)
                 }
             }
             .overlay {
@@ -530,7 +530,7 @@ private struct ZKSettingsHighlight: ViewModifier {
                                      style: .continuous)
                         .strokeBorder(ZK.primary.opacity(0.45), lineWidth: 1)
                         .padding(.horizontal, -8)
-                        .padding(.vertical, 2)
+                        .padding(.vertical, -3)
                 }
             }
         // 只在有定位 id 时挂 id，避免多行共用 nil id 造成身份冲突。
@@ -597,11 +597,11 @@ struct SettingsSearchSummaryView: View {
             Text(matched.isEmpty
                  ? "没有找到匹配的设置"
                  : "匹配 \(matched.count) 项，点按定位到设置行")
-                .font(.subheadline.bold()).foregroundStyle(ZK.textPrimary)
+                .font(ZK.fontSubBold).foregroundStyle(ZK.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
             if matched.isEmpty {
                 Text("可换个关键词试试，例如「提醒」「深色」「付款码」「同步」。")
-                    .font(.caption).foregroundStyle(ZK.textSecondary)
+                    .font(ZK.fontCaption).foregroundStyle(ZK.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             ForEach(matched) { entry in
@@ -610,14 +610,19 @@ struct SettingsSearchSummaryView: View {
                 } label: {
                     HStack(spacing: 8) {
                         highlightedTitle(entry.title)
-                        Spacer(minLength: 8)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         Text(entry.group)
-                            .font(.caption).foregroundStyle(ZK.textSecondary)
+                            .font(ZK.fontCaption).foregroundStyle(ZK.textSecondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .fixedSize(horizontal: true, vertical: true)
                         Image(systemName: "chevron.right")
-                            .font(.caption.bold())
+                            .font(ZK.fontCaptionBold)
                             .foregroundStyle(ZK.textSecondary)
                             .accessibilityHidden(true)
                     }
+                    .padding(.vertical, 3)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -625,7 +630,7 @@ struct SettingsSearchSummaryView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
+        .padding(16)
         .zkCard()
     }
 
@@ -633,7 +638,7 @@ struct SettingsSearchSummaryView: View {
         SettingsSearchLogic.highlightSegments(title: title, query: query)
             .reduce(Text("")) { partial, segment in
                 partial + Text(segment.text)
-                    .font(segment.highlighted ? .subheadline.bold() : .subheadline)
+                    .font(segment.highlighted ? ZK.fontSubBold : ZK.fontSub)
                     .foregroundColor(segment.highlighted ? ZK.primary : ZK.textPrimary)
             }
     }
@@ -663,7 +668,7 @@ struct LexiaotongPaymentSection: View {
         Section("付款码（官方出示）") {
             Label {
                 Text(LexiaotongPaymentCopy.banner)
-                    .font(.subheadline).foregroundStyle(ZK.textPrimary)
+                    .font(ZK.fontSub).foregroundStyle(ZK.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
             } icon: {
                 Image(systemName: "qrcode")
@@ -683,22 +688,24 @@ struct LexiaotongPaymentSection: View {
                     id: \.offset) { index, step in
                 HStack(alignment: .top, spacing: 10) {
                     Text("\(index + 1)")
-                        .font(.caption.bold()).foregroundStyle(Color.white)
+                        .font(ZK.fontCaptionBold).foregroundStyle(Color.white)
                         .frame(width: 22, height: 22)
                         .background(ZK.primary, in: Circle())
                         .accessibilityHidden(true)
                     Text(step)
-                        .font(.subheadline).foregroundStyle(ZK.textPrimary)
+                        .font(ZK.fontSub).foregroundStyle(ZK.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .padding(.vertical, 2)
+                .listRowInsets(EdgeInsets(top: 8, leading: 16,
+                                          bottom: 8, trailing: 16))
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("第 \(index + 1) 步：\(step)")
             }
             Label {
                 Text(LexiaotongPaymentCopy.boundary)
-                    .font(.caption).foregroundStyle(ZK.textSecondary)
+                    .font(ZK.fontCaption).foregroundStyle(ZK.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             } icon: {
                 Image(systemName: "info.circle")
@@ -749,7 +756,7 @@ struct DayTimelineView: View {
                 .pickerStyle(.segmented)
                 .accessibilityLabel("时间轴类型筛选")
                 Text(sourceNote)
-                    .font(.caption).foregroundStyle(ZK.textSecondary)
+                    .font(ZK.fontCaption).foregroundStyle(ZK.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -758,10 +765,11 @@ struct DayTimelineView: View {
                     Label {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(emptyTitle)
-                                .font(.subheadline.bold())
+                                .font(ZK.fontSubBold)
                                 .foregroundStyle(ZK.textPrimary)
+                                .fixedSize(horizontal: false, vertical: true)
                             Text(emptySubtitle)
-                                .font(.caption).foregroundStyle(ZK.textSecondary)
+                                .font(ZK.fontCaption).foregroundStyle(ZK.textSecondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     } icon: {
@@ -787,6 +795,8 @@ struct DayTimelineView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .listSectionSpacing(.compact)
+        .environment(\.defaultMinListRowHeight, 40)
         .scrollContentBackground(.hidden)
         .background(ZK.background)
         .refreshable {
@@ -841,51 +851,60 @@ struct DayTimelineView: View {
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .trailing, spacing: 2) {
                 Text(ZKFormat.time(entry.date))
-                    .font(.subheadline.bold()).monospacedDigit()
+                    .font(ZK.fontSubBold).monospacedDigit()
                     .foregroundStyle(ZK.textPrimary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
                 if let end = entry.endDate {
                     Text(ZKFormat.time(end))
-                        .font(.caption).monospacedDigit()
+                        .font(ZK.fontCaption).monospacedDigit()
                         .foregroundStyle(ZK.textSecondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                 } else if entry.kind == .homework {
                     Text("截止")
-                        .font(.caption).foregroundStyle(ZK.textSecondary)
+                        .font(ZK.fontCaption).foregroundStyle(ZK.textSecondary)
                 }
             }
-            .frame(width: 52, alignment: .trailing)
+            .frame(width: 54, alignment: .trailing)
             Image(systemName: entry.kind.icon)
-                .font(.body).foregroundStyle(kindColor(entry.kind))
+                .font(ZK.fontBody).foregroundStyle(kindColor(entry.kind))
                 .frame(width: 32, height: 32)
                 .background(kindColor(entry.kind).opacity(0.12),
                             in: RoundedRectangle(cornerRadius: ZK.radiusSmall))
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(entry.title)
+                    .font(ZK.fontBodyBold).foregroundStyle(ZK.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 6) {
-                    Text(entry.title)
-                        .font(.body).foregroundStyle(ZK.textPrimary)
-                        .fixedSize(horizontal: false, vertical: true)
                     Text(entry.kind.title)
-                        .font(.caption2.bold())
+                        .font(ZK.fontMicroBold)
                         .foregroundStyle(kindColor(entry.kind))
+                        .lineLimit(1)
                         .padding(.horizontal, 6).padding(.vertical, 2)
                         .background(kindColor(entry.kind).opacity(0.14),
                                     in: Capsule())
+                        .fixedSize()
                     if let status {
                         Text(status)
-                            .font(.caption2.bold())
+                            .font(ZK.fontMicroBold)
                             .foregroundStyle(status == "进行中"
                                              ? ZK.success : ZK.textSecondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                     }
                 }
                 if !entry.subtitle.isEmpty {
                     Text(entry.subtitle)
-                        .font(.caption).foregroundStyle(ZK.textSecondary)
+                        .font(ZK.fontCaption).foregroundStyle(ZK.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            Spacer(minLength: 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
+        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
         .opacity(TimelineBuilder.isPast(entry: entry, now: now) ? 0.55 : 1)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(
@@ -915,6 +934,8 @@ struct ReminderCenterView: View {
             scheduleSection
         }
         .listStyle(.insetGrouped)
+        .listSectionSpacing(.compact)
+        .environment(\.defaultMinListRowHeight, 40)
         .scrollContentBackground(.hidden)
         .background(ZK.background)
         .refreshable { await loadPending() }
@@ -951,12 +972,15 @@ struct ReminderCenterView: View {
 
     private var permissionSection: some View {
         Section("通知权限") {
-            HStack {
+            HStack(spacing: 12) {
                 Label("通知权限", systemImage: "bell")
-                Spacer()
+                    .layoutPriority(1)
                 Text(NotificationManager.statusText(permission))
                     .foregroundStyle(permission == .denied
                                      ? ZK.warning : ZK.textSecondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
             }
             .accessibilityElement(children: .combine)
             if permission == .denied {
@@ -977,16 +1001,16 @@ struct ReminderCenterView: View {
                 }
             }
             Text(ReminderCenterLogic.summaryText(count: pending.count))
-                .font(.caption).foregroundStyle(ZK.textSecondary)
+                .font(ZK.fontCaption).foregroundStyle(ZK.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             if pending.count > NotificationBudget.totalCap {
                 Text("已排条数超过预算上限，下次重排会按预算滚动收敛到最近一批。")
-                    .font(.caption).foregroundStyle(ZK.warning)
+                    .font(ZK.fontCaption).foregroundStyle(ZK.warning)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let message {
                 Text(message)
-                    .font(.caption).foregroundStyle(ZK.textSecondary)
+                    .font(ZK.fontCaption).foregroundStyle(ZK.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -1008,6 +1032,7 @@ struct ReminderCenterView: View {
             Stepper(value: $state.reminderMinutes, in: 0...60, step: 5) {
                 Label("上课提前 \(state.reminderMinutes) 分钟",
                       systemImage: "clock")
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .onChange(of: state.reminderMinutes) { _, _ in
                 Task { await loadPendingAfterReschedule() }
@@ -1029,6 +1054,7 @@ struct ReminderCenterView: View {
                       ? "考试当天同一时刻提醒"
                       : "考试提前 \(state.examReminderDays) 天",
                       systemImage: "calendar")
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .onChange(of: state.examReminderDays) { _, _ in
                 Task { await loadPendingAfterReschedule() }
@@ -1044,6 +1070,7 @@ struct ReminderCenterView: View {
                 })) {
                 Label("作业截止提醒（提前 24 小时）",
                       systemImage: "list.clipboard.fill")
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .tint(ZK.primary)
             Toggle(isOn: $state.changeReminder) {
@@ -1051,7 +1078,7 @@ struct ReminderCenterView: View {
             }
             .tint(ZK.primary)
             Text("作业已忽略或逾期超 14 天不排；考试只排最近 \(NotificationBudget.examCap) 场、上课只排未来 7 天最近 \(NotificationBudget.classCap) 节，同步后滚动补齐。未授权时开关如实保持关闭或只保存设置不排期。")
-                .font(.caption).foregroundStyle(ZK.textSecondary)
+                .font(ZK.fontCaption).foregroundStyle(ZK.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -1074,7 +1101,7 @@ struct ReminderCenterView: View {
                 }
             }
             Text("逐条取消只取消这一次排程；对应开关仍开启时，下次同步重排会重新排上。要长期关闭某一类，请关上方对应开关。")
-                .font(.caption).foregroundStyle(ZK.textSecondary)
+                .font(ZK.fontCaption).foregroundStyle(ZK.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
 
@@ -1083,10 +1110,11 @@ struct ReminderCenterView: View {
                 Label {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("暂无已排程提醒")
-                            .font(.subheadline.bold())
+                            .font(ZK.fontSubBold)
                             .foregroundStyle(ZK.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
                         Text(emptyScheduleNote)
-                            .font(.caption).foregroundStyle(ZK.textSecondary)
+                            .font(ZK.fontCaption).foregroundStyle(ZK.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 } icon: {
@@ -1102,14 +1130,17 @@ struct ReminderCenterView: View {
                         pendingRow(info)
                     }
                 } header: {
-                    HStack {
+                    HStack(spacing: 12) {
                         Text("\(group.kind.title) · \(group.infos.count) 条")
-                        Spacer()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         if group.kind.isManaged {
                             Button("取消这一类") {
                                 confirmCancelKind = group.kind
                             }
-                            .font(.caption)
+                            .font(ZK.fontCaption)
+                            .fixedSize()
                         }
                     }
                 }
@@ -1135,31 +1166,37 @@ struct ReminderCenterView: View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: info.kind.icon)
                 .foregroundStyle(ZK.primary)
+                .frame(width: 22, alignment: .center)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(info.title.isEmpty ? info.kind.title : info.title)
-                    .font(.subheadline).foregroundStyle(ZK.textPrimary)
+                    .font(ZK.fontSub).foregroundStyle(ZK.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
                 if !info.body.isEmpty {
                     Text(info.body)
-                        .font(.caption).foregroundStyle(ZK.textSecondary)
+                        .font(ZK.fontCaption).foregroundStyle(ZK.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Text(info.fireDate.map { "触发于 \(ZKFormat.dateTime($0))" }
                      ?? "触发时刻未知")
-                    .font(.caption).monospacedDigit()
+                    .font(ZK.fontCaption).monospacedDigit()
                     .foregroundStyle(ZK.textSecondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
-            Spacer(minLength: 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
             Button(role: .destructive) {
                 Task { await cancelOne(info) }
             } label: {
                 Image(systemName: "trash")
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("取消这条提醒：\(info.title)")
         }
         .padding(.vertical, 2)
+        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
         .swipeActions(edge: .trailing) {
             Button(role: .destructive) {
                 Task { await cancelOne(info) }

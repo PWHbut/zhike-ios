@@ -521,7 +521,10 @@ struct WeatherExtrasSections: View {
     var body: some View {
         Group {
             Section {
-                Toggle("天气详情（空气质量/分钟降水等）", isOn: $extrasEnabled)
+                Toggle(isOn: $extrasEnabled) {
+                    Text("天气详情（空气质量/分钟降水等）")
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                     .tint(ZK.primary)
                     .onChange(of: extrasEnabled) { _, newValue in
                         if newValue { Task { await onRefresh() } }
@@ -547,7 +550,7 @@ struct WeatherExtrasSections: View {
     private var airQualityContent: some View {
         if !extrasEnabled {
             Text("已关闭：不请求空气质量，分钟降水/日出日落/风力/生活指数一并收起。")
-                .font(.subheadline)
+                .font(ZK.fontSub)
                 .foregroundStyle(ZK.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         } else if let extras = snapshot.extras {
@@ -556,10 +559,12 @@ struct WeatherExtrasSections: View {
                    let level = WeatherExtrasLogic.aqiLevel(usAQI: usAQI) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("美国 AQI \(usAQI) · \(level.label)")
-                            .font(.title3.bold())
+                            .font(ZK.fontCardTitle)
                             .foregroundStyle(ZK.textPrimary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                         Text(level.advice)
-                            .font(.subheadline)
+                            .font(ZK.fontSub)
                             .foregroundStyle(ZK.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -568,11 +573,29 @@ struct WeatherExtrasSections: View {
                 if let european = air.europeanAQI {
                     WXInfoRow(label: "欧洲 AQI", value: "\(european)")
                 }
-                ForEach(Array(pollutantRows(air).enumerated()),
-                        id: \.offset) { pair in
-                    WXInfoRow(label: pair.element.label,
-                              value: pair.element.value)
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: ZK.spacing),
+                                    GridItem(.flexible(), spacing: ZK.spacing)],
+                          alignment: .leading, spacing: ZK.spacing) {
+                    ForEach(Array(pollutantRows(air).enumerated()),
+                            id: \.offset) { pair in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(pair.element.label)
+                                .font(ZK.fontCaption)
+                                .foregroundStyle(ZK.textSecondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                            Text(pair.element.value)
+                                .font(ZK.fontSubBold)
+                                .foregroundStyle(ZK.textPrimary)
+                                .monospacedDigit()
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityElement(children: .combine)
+                    }
                 }
+                .padding(.vertical, 4)
                 if let time = air.time {
                     WXInfoRow(label: "数据时刻",
                               value: String(time.suffix(5)))
@@ -580,14 +603,14 @@ struct WeatherExtrasSections: View {
             } else {
                 Text(extras.airQualityNote
                      ?? "空气质量数据暂缺，其余天气不受影响。")
-                    .font(.subheadline)
+                    .font(ZK.fontSub)
                     .foregroundStyle(ZK.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         } else {
             Text("暂无天气详情数据（可能为旧缓存），刷新天气后显示空气质量、"
                  + "分钟降水、日出日落、风力与生活指数。")
-                .font(.subheadline)
+                .font(ZK.fontSub)
                 .foregroundStyle(ZK.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -613,7 +636,7 @@ struct WeatherExtrasSections: View {
         Section {
             let summary = WeatherExtrasLogic.minuteSummary(points: extras.minutely)
             Text(summary.text)
-                .font(.subheadline)
+                .font(ZK.fontSub)
                 .foregroundStyle(ZK.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
             if !extras.minutely.isEmpty {
@@ -647,7 +670,7 @@ struct WeatherExtrasSections: View {
                 WXInfoRow(label: "当前状态", value: sunStateText(extras))
             } else {
                 Text("暂无日出日落数据，刷新天气后重试。")
-                    .font(.subheadline)
+                    .font(ZK.fontSub)
                     .foregroundStyle(ZK.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -685,19 +708,19 @@ struct WeatherExtrasSections: View {
     @ViewBuilder
     private func windSection(_ extras: WeatherExtras) -> some View {
         Section {
-            HStack(alignment: .center, spacing: 16) {
+            HStack(alignment: .center, spacing: 12) {
                 if let direction = extras.windDirection {
                     WXCompass(direction: direction)
                 } else {
                     VStack(spacing: 6) {
                         Image(systemName: "location.slash")
-                            .font(.title3)
+                            .font(ZK.fontCardTitle)
                             .foregroundStyle(ZK.textSecondary)
                         Text("风向暂缺")
-                            .font(.caption)
+                            .font(ZK.fontCaption)
                             .foregroundStyle(ZK.textSecondary)
                     }
-                    .frame(width: 120, height: 120)
+                    .frame(width: 104, height: 104)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     if let text = WeatherExtrasLogic.compassText(
@@ -726,6 +749,7 @@ struct WeatherExtrasSections: View {
                         WXInfoRow(label: "云量", value: "\(cloud)%")
                     }
                 }
+                .layoutPriority(1)
                 Spacer(minLength: 0)
             }
         } header: {
@@ -747,15 +771,15 @@ struct WeatherExtrasSections: View {
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("\(item.name) · \(item.level)")
-                            .font(.subheadline.bold())
+                            .font(ZK.fontSubBold)
                             .foregroundStyle(ZK.textPrimary)
                             .fixedSize(horizontal: false, vertical: true)
                         Text(item.advice)
-                            .font(.subheadline)
+                            .font(ZK.fontSub)
                             .foregroundStyle(ZK.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                         Text(item.basis)
-                            .font(.caption)
+                            .font(ZK.fontCaption)
                             .foregroundStyle(ZK.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -781,17 +805,19 @@ private struct WXInfoRow: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Text(label)
-                .font(.subheadline)
+                .font(ZK.fontSub)
                 .foregroundStyle(ZK.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
+                .lineLimit(1)
+                .fixedSize()
             Spacer(minLength: 8)
             Text(value)
-                .font(.subheadline)
+                .font(ZK.fontSub)
                 .foregroundStyle(ZK.textPrimary)
                 .multilineTextAlignment(.trailing)
                 .fixedSize(horizontal: false, vertical: true)
+                .layoutPriority(1)
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
     }
 }
@@ -804,24 +830,28 @@ private struct WXMinuteBars: View {
 
     var body: some View {
         HStack(alignment: .bottom, spacing: 4) {
-            ForEach(points) { point in
+            ForEach(Array(points.enumerated()), id: \.element.id) { index, point in
                 VStack(spacing: 4) {
-                    if point.precipitation >= 0.1 {
-                        Text(String(format: "%.1f", point.precipitation))
-                            .font(.caption2)
-                            .foregroundStyle(ZK.primary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.7)
-                    }
+                    // 数值行固定高度：湿/干柱底边与时刻行严格对齐。
+                    Text(point.precipitation >= 0.1
+                         ? String(format: "%.1f", point.precipitation) : " ")
+                        .font(ZK.fontMicro)
+                        .foregroundStyle(ZK.primary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .frame(height: 14)
                     RoundedRectangle(cornerRadius: 3, style: .continuous)
                         .fill(point.precipitation >= 0.1
                               ? ZK.primary : ZK.separator)
                         .frame(height: barHeight(point.precipitation))
-                    Text(String(point.time.suffix(5)))
-                        .font(.caption2)
+                    // 时刻只标首/尾与整点，避免 12 个时刻挤成一团截断。
+                    Text(showsTimeLabel(index: index)
+                         ? String(point.time.suffix(5)) : " ")
+                        .font(ZK.fontMicro)
                         .foregroundStyle(ZK.textSecondary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.6)
+                        .frame(height: 14)
                 }
                 .frame(maxWidth: .infinity)
                 .accessibilityElement(children: .combine)
@@ -830,6 +860,10 @@ private struct WXMinuteBars: View {
             }
         }
         .padding(.vertical, 4)
+    }
+
+    private func showsTimeLabel(index: Int) -> Bool {
+        index == 0 || index == points.count - 1 || index % 4 == 0
     }
 
     private func barHeight(_ value: Double) -> CGFloat {
@@ -845,7 +879,8 @@ private struct WXSunArc: View {
 
     var body: some View {
         GeometryReader { geo in
-            let radius = min(geo.size.width / 2 - 20, 92)
+            let radius = max(0, min(geo.size.width / 2 - 20,
+                                    geo.size.height - 40, 92))
             let center = CGPoint(x: geo.size.width / 2,
                                  y: geo.size.height - 18)
             ZStack {
@@ -863,7 +898,7 @@ private struct WXSunArc: View {
                 }
                 .stroke(ZK.separator, lineWidth: 1)
                 Image(systemName: "sun.max.fill")
-                    .font(.title3)
+                    .font(ZK.fontCardTitle)
                     .foregroundStyle(ZK.warning)
                     .position(wxSunPoint(center: center, radius: radius))
                     .accessibilityHidden(true)
@@ -912,23 +947,23 @@ private struct WXCompass: View {
             ForEach(0..<12, id: \.self) { tick in
                 Capsule()
                     .fill(ZK.textSecondary)
-                    .frame(width: 2, height: tick % 3 == 0 ? 9 : 5)
-                    .offset(y: -52)
+                    .frame(width: 2, height: tick % 3 == 0 ? 8 : 5)
+                    .offset(y: -45)
                     .rotationEffect(.degrees(Double(tick) * 30))
             }
-            Text("北").offset(y: -40)
-            Text("南").offset(y: 40)
-            Text("东").offset(x: 40)
-            Text("西").offset(x: -40)
+            Text("北").offset(y: -34)
+            Text("南").offset(y: 34)
+            Text("东").offset(x: 34)
+            Text("西").offset(x: -34)
             Image(systemName: "arrow.up")
-                .font(.title2.bold())
+                .font(ZK.fontPageTitle)
                 .foregroundStyle(ZK.primary)
                 .rotationEffect(.degrees(direction + 180))
                 .accessibilityHidden(true)
         }
-        .font(.caption.bold())
+        .font(ZK.fontCaptionBold)
         .foregroundStyle(ZK.textSecondary)
-        .frame(width: 120, height: 120)
+        .frame(width: 104, height: 104)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("风力罗盘，风向来向 \(Int(direction.rounded())) 度")
     }

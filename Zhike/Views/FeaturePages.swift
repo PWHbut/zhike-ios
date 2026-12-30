@@ -17,25 +17,25 @@ private struct FPEmptyCard: View {
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: icon)
-                .font(.title3)
+                .font(ZK.fontCardTitle)
                 .foregroundStyle(ZK.textSecondary)
+                .frame(width: 22, alignment: .center)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.subheadline.bold())
+                    .font(ZK.fontSubBold)
                     .foregroundStyle(ZK.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
                 if let subtitle {
                     Text(subtitle)
-                        .font(.caption)
+                        .font(ZK.fontCaption)
                         .foregroundStyle(ZK.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
+        .padding(16)
         .zkCard()
         .accessibilityElement(children: .combine)
     }
@@ -51,15 +51,15 @@ private struct FPBanner: View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: icon)
                 .foregroundStyle(tint)
+                .frame(width: 22, alignment: .center)
                 .accessibilityHidden(true)
             Text(text)
-                .font(.subheadline)
+                .font(ZK.fontSub)
                 .foregroundStyle(ZK.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
+        .padding(16)
         .zkCard()
         .accessibilityElement(children: .combine)
     }
@@ -73,10 +73,12 @@ private struct FPPrimaryButton: View {
     var body: some View {
         Button(action: action) {
             Label(title, systemImage: icon)
-                .font(.subheadline.bold())
+                .font(ZK.fontSubBold)
                 .foregroundStyle(Color.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
+                .padding(.vertical, 10)
                 .padding(.horizontal, 12)
                 .background(ZK.primary, in: RoundedRectangle(cornerRadius: ZK.radiusSmall, style: .continuous))
                 .contentShape(RoundedRectangle(cornerRadius: ZK.radiusSmall, style: .continuous))
@@ -93,10 +95,12 @@ private struct FPSecondaryButton: View {
     var body: some View {
         Button(action: action) {
             Label(title, systemImage: icon)
-                .font(.subheadline.bold())
+                .font(ZK.fontSubBold)
                 .foregroundStyle(ZK.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
+                .padding(.vertical, 10)
                 .padding(.horizontal, 12)
                 .background(ZK.cardElevated, in: RoundedRectangle(cornerRadius: ZK.radiusSmall, style: .continuous))
                 .overlay(
@@ -115,8 +119,10 @@ private struct FPBadge: View {
 
     var body: some View {
         Text(text)
-            .font(.caption2.bold())
+            .font(ZK.fontMicroBold)
             .foregroundStyle(tint)
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
             .background(tint.opacity(0.14), in: Capsule())
@@ -134,16 +140,20 @@ private struct FPKPICard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Label(title, systemImage: icon)
-                .font(.caption)
+                .font(ZK.fontCaption)
                 .foregroundStyle(ZK.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
             Text(value)
-                .font(.title3.bold())
+                .font(ZK.fontCardTitle)
                 .foregroundStyle(tint)
+                .lineLimit(2)
+                .minimumScaleFactor(0.85)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity,
+               alignment: .topLeading)
+        .padding(16)
         .zkCard()
         .accessibilityElement(children: .combine)
     }
@@ -157,17 +167,18 @@ private struct FPInfoRow: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Text(label)
-                .font(.subheadline)
+                .font(ZK.fontSub)
                 .foregroundStyle(ZK.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 8)
+                .fixedSize(horizontal: true, vertical: true)
+                .layoutPriority(1)
             Text(value)
-                .font(.subheadline)
+                .font(ZK.fontSub)
                 .foregroundStyle(valueTint)
                 .multilineTextAlignment(.trailing)
                 .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .trailing)
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 3)
         .accessibilityElement(children: .combine)
     }
 }
@@ -215,6 +226,8 @@ private extension View {
     /// 原生 List 的统一外观：insetGrouped 分组 + 主题底色透出。
     func fpListStyle() -> some View {
         listStyle(.insetGrouped)
+            .listSectionSpacing(.compact)
+            .environment(\.defaultMinListRowHeight, 40)
             .scrollContentBackground(.hidden)
             .background(ZK.background)
     }
@@ -309,14 +322,16 @@ struct NoticesView: View {
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: notice.isChangeLog ? "arrow.triangle.2.circlepath" : "bell.fill")
                         .foregroundStyle(notice.isRead ? ZK.textSecondary : ZK.primary)
+                        .frame(width: 22, alignment: .center)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
                             Text(notice.title)
-                                .font(notice.isRead ? .subheadline : .subheadline.bold())
+                                .font(notice.isRead ? ZK.fontSub : ZK.fontSubBold)
                                 .foregroundStyle(ZK.textPrimary)
                                 .multilineTextAlignment(.leading)
                                 .fixedSize(horizontal: false, vertical: true)
+                                .layoutPriority(1)
                             if !notice.isRead {
                                 Circle()
                                     .fill(ZK.danger)
@@ -330,15 +345,16 @@ struct NoticesView: View {
                             }
                             if !notice.dateText.isEmpty {
                                 Text(notice.dateText)
-                                    .font(.caption)
+                                    .font(ZK.fontCaption)
                                     .foregroundStyle(ZK.textSecondary)
-                                    .fixedSize(horizontal: false, vertical: true)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
                             }
                         }
                     }
                     Spacer(minLength: 0)
                     Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                        .font(.caption.bold())
+                        .font(ZK.fontCaptionBold)
                         .foregroundStyle(ZK.textSecondary)
                         .accessibilityHidden(true)
                 }
@@ -351,12 +367,12 @@ struct NoticesView: View {
             if expanded {
                 if notice.body.isEmpty {
                     Text("该通知暂无正文内容。")
-                        .font(.subheadline)
+                        .font(ZK.fontSub)
                         .foregroundStyle(ZK.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
                     Text(notice.body)
-                        .font(.subheadline)
+                        .font(ZK.fontSub)
                         .foregroundStyle(ZK.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
@@ -368,7 +384,7 @@ struct NoticesView: View {
                        scheme == "http" || scheme == "https" {
                         Link(destination: url) {
                             Label("打开附件", systemImage: "paperclip")
-                                .font(.caption.bold())
+                                .font(ZK.fontCaptionBold)
                                 .foregroundStyle(ZK.primary)
                         }
                     } else {
@@ -380,7 +396,7 @@ struct NoticesView: View {
                                   ? "已复制附件信息"
                                   : "附件：\(notice.attachment)（点按复制）",
                                   systemImage: "paperclip")
-                                .font(.caption)
+                                .font(ZK.fontCaption)
                                 .foregroundStyle(ZK.primary)
                                 .multilineTextAlignment(.leading)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -395,13 +411,14 @@ struct NoticesView: View {
                     onMarkRead(notice.id)
                 } label: {
                     Label("标为已读", systemImage: "checkmark.circle")
-                        .font(.caption.bold())
+                        .font(ZK.fontCaptionBold)
                         .foregroundStyle(ZK.primary)
                 }
                 .buttonStyle(.plain)
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
+        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
             if !notice.isRead {
                 Button {
@@ -523,19 +540,22 @@ struct GlobalSearchView: View {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: icon(for: kind))
                     .foregroundStyle(ZK.primary)
+                    .frame(width: 22, alignment: .center)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(title)
-                            .font(.subheadline.bold())
+                            .font(ZK.fontSubBold)
                             .foregroundStyle(ZK.textPrimary)
                             .multilineTextAlignment(.leading)
                             .fixedSize(horizontal: false, vertical: true)
+                            .layoutPriority(1)
                         FPBadge(text: kind)
+                            .fixedSize()
                     }
                     if !subtitle.isEmpty {
                         Text(subtitle)
-                            .font(.caption)
+                            .font(ZK.fontCaption)
                             .foregroundStyle(ZK.textSecondary)
                             .multilineTextAlignment(.leading)
                             .fixedSize(horizontal: false, vertical: true)
@@ -543,13 +563,14 @@ struct GlobalSearchView: View {
                 }
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right")
-                    .font(.caption.bold())
+                    .font(ZK.fontCaptionBold)
                     .foregroundStyle(ZK.textSecondary)
                     .accessibilityHidden(true)
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
         .accessibilityLabel("\(kind)：\(title)，\(subtitle)")
         .accessibilityHint("点按前往")
     }
@@ -594,7 +615,7 @@ struct TrainingView: View {
 
             Section("学分完成（本地派生）") {
                 LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: 150), spacing: ZK.spacing)],
+                    columns: [GridItem(.adaptive(minimum: 140, maximum: 240), spacing: ZK.spacing)],
                     spacing: ZK.spacing
                 ) {
                     FPKPICard(title: "已通过学分",
@@ -636,7 +657,7 @@ struct TrainingView: View {
                 Section {
                     Label {
                         Text("当前为本地派生口径：只含已出成绩与本学期在修课程，不含培养方案的未修计划全集，学分完成率等结论请以教务培养方案核对为准。")
-                            .font(.caption)
+                            .font(ZK.fontCaption)
                             .foregroundStyle(ZK.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     } icon: {
@@ -662,21 +683,24 @@ struct TrainingView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack(alignment: .firstTextBaseline, spacing: 8) {
                                 Text(item.term)
-                                    .font(.subheadline.bold())
+                                    .font(ZK.fontSubBold)
                                     .foregroundStyle(ZK.textPrimary)
                                     .fixedSize(horizontal: false, vertical: true)
-                                Spacer(minLength: 8)
+                                    .layoutPriority(1)
                                 Text("\(FPFormat.number(item.average)) 分 · \(FPFormat.number(item.credit)) 学分")
-                                    .font(.caption)
+                                    .font(ZK.fontCaption)
                                     .foregroundStyle(ZK.textSecondary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
                                     .multilineTextAlignment(.trailing)
-                                    .fixedSize(horizontal: false, vertical: true)
                             }
                             ProgressView(value: min(max(item.average, 0), 100), total: 100)
                                 .tint(ZK.primary)
                                 .accessibilityLabel("\(item.term)加权平均 \(FPFormat.number(item.average)) 分")
                         }
-                        .padding(.vertical, 4)
+                        .padding(.vertical, 2)
+                        .listRowInsets(EdgeInsets(top: 8, leading: 16,
+                                                  bottom: 8, trailing: 16))
                     }
                 }
             }
@@ -804,23 +828,25 @@ struct ProfileView: View {
         let revealed = field.sensitive && revealedID == field.id
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Text(field.label)
-                .font(.subheadline)
+                .font(ZK.fontSub)
                 .foregroundStyle(ZK.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 8)
+                .fixedSize(horizontal: true, vertical: true)
+                .layoutPriority(1)
             // 敏感字段不开放文本选择，减少明文被复制带走的机会。
             if field.sensitive {
                 Text(revealed ? field.value : field.maskedValue)
-                    .font(.subheadline)
+                    .font(ZK.fontSub)
                     .foregroundStyle(ZK.textPrimary)
                     .multilineTextAlignment(.trailing)
                     .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
             } else {
                 Text(field.value)
-                    .font(.subheadline)
+                    .font(ZK.fontSub)
                     .foregroundStyle(ZK.textPrimary)
                     .multilineTextAlignment(.trailing)
                     .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
                     .textSelection(.enabled)
             }
             if field.sensitive {
@@ -833,12 +859,15 @@ struct ProfileView: View {
                 } label: {
                     Image(systemName: revealed ? "eye.slash.fill" : "eye.fill")
                         .foregroundStyle(ZK.primary)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(revealed ? "立即回掩\(field.label)" : "显示\(field.label)")
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
+        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
     }
 
     private func checkNotificationStatus() async {
@@ -896,7 +925,7 @@ struct SemesterReportView: View {
 
             Section("报告内容") {
                 Text(report)
-                    .font(.body.monospaced())
+                    .font(ZK.fontSub.monospaced())
                     .foregroundStyle(ZK.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
@@ -963,7 +992,7 @@ struct WeatherView: View {
                 Section("逐小时") {
                     if snapshot.hourly.isEmpty {
                         Text("暂无逐小时预报数据。")
-                            .font(.subheadline)
+                            .font(ZK.fontSub)
                             .foregroundStyle(ZK.textSecondary)
                     } else {
                         ScrollView(.horizontal, showsIndicators: false) {
@@ -971,20 +1000,22 @@ struct WeatherView: View {
                                 ForEach(snapshot.hourly) { hour in
                                     VStack(spacing: 6) {
                                         Text(hourLabel(hour.time))
-                                            .font(.caption)
+                                            .font(ZK.fontCaption)
                                             .foregroundStyle(ZK.textSecondary)
                                             .fixedSize(horizontal: false, vertical: true)
                                         Text("\(FPFormat.number(hour.temperature, digits: 0))°")
-                                            .font(.subheadline.bold())
+                                            .font(ZK.fontSubBold)
                                             .foregroundStyle(ZK.textPrimary)
                                         Label("\(hour.precipitationProbability)%",
                                               systemImage: "drop.fill")
-                                            .font(.caption2)
+                                            .font(ZK.fontMicro)
                                             .foregroundStyle(ZK.primary)
-                                            .fixedSize(horizontal: false, vertical: true)
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.8)
                                     }
-                                    .padding(.vertical, 10)
-                                    .padding(.horizontal, 12)
+                                    .frame(minWidth: 52)
+                                    .padding(.vertical, 8)
+                                    .padding(.horizontal, 10)
                                     .background(ZK.cardElevated,
                                                 in: RoundedRectangle(cornerRadius: ZK.radiusSmall, style: .continuous))
                                     .accessibilityElement(children: .combine)
@@ -999,7 +1030,7 @@ struct WeatherView: View {
                 Section("近 7 日") {
                     if snapshot.daily.isEmpty {
                         Text("暂无近 7 日预报数据。")
-                            .font(.subheadline)
+                            .font(ZK.fontSub)
                             .foregroundStyle(ZK.textSecondary)
                     } else {
                         let weekMin = snapshot.daily.map(\.minTemp).min() ?? 0
@@ -1045,27 +1076,31 @@ struct WeatherView: View {
 
     @ViewBuilder
     private func currentCard(_ snapshot: WeatherSnapshot) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
                     if !snapshot.placeName.isEmpty {
                         Label(snapshot.placeName, systemImage: "location.fill")
-                            .font(.subheadline.bold())
+                            .font(ZK.fontSubBold)
                             .foregroundStyle(ZK.textPrimary)
-                            .fixedSize(horizontal: false, vertical: true)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                     }
                     Text("\(FPFormat.number(snapshot.temperature, digits: 0))°")
                         .font(.system(.largeTitle, design: .rounded).bold())
                         .foregroundStyle(ZK.textPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
                     Text("\(snapshot.conditionText) · 今日 \(FPFormat.number(snapshot.todayMin, digits: 0))° – \(FPFormat.number(snapshot.todayMax, digits: 0))°")
-                        .font(.subheadline)
+                        .font(ZK.fontSub)
                         .foregroundStyle(ZK.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
                 Image(systemName: WeatherText.symbol(code: snapshot.weatherCode))
-                    .font(.largeTitle)
+                    .font(ZK.fontPageTitle)
                     .foregroundStyle(ZK.primary)
+                    .frame(width: 36, alignment: .center)
                     .accessibilityHidden(true)
             }
             Divider()
@@ -1109,7 +1144,7 @@ struct WeatherView: View {
                 }
             if !multiModelEnabled {
                 Text("已关闭：只显示 Open-Meteo 单源数据。")
-                    .font(.subheadline)
+                    .font(ZK.fontSub)
                     .foregroundStyle(ZK.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             } else if let multi = snapshot?.multiModel, multi.enabled {
@@ -1138,19 +1173,21 @@ struct WeatherView: View {
                                 ForEach(multi.hourly) { hour in
                                     VStack(spacing: 6) {
                                         Text(hourLabel(hour.time))
-                                            .font(.caption)
+                                            .font(ZK.fontCaption)
                                             .foregroundStyle(ZK.textSecondary)
                                             .fixedSize(horizontal: false, vertical: true)
                                         Text("\(FPFormat.number(hour.median, digits: 0))°")
-                                            .font(.subheadline.bold())
+                                            .font(ZK.fontSubBold)
                                             .foregroundStyle(ZK.textPrimary)
                                         Text("\(FPFormat.number(hour.low, digits: 0))–\(FPFormat.number(hour.high, digits: 0))°")
-                                            .font(.caption2)
+                                            .font(ZK.fontMicro)
                                             .foregroundStyle(ZK.textSecondary)
-                                            .fixedSize(horizontal: false, vertical: true)
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.8)
                                     }
-                                    .padding(.vertical, 10)
-                                    .padding(.horizontal, 12)
+                                    .frame(minWidth: 60)
+                                    .padding(.vertical, 8)
+                                    .padding(.horizontal, 10)
                                     .background(ZK.cardElevated,
                                                 in: RoundedRectangle(cornerRadius: ZK.radiusSmall, style: .continuous))
                                     .accessibilityElement(children: .combine)
@@ -1170,7 +1207,7 @@ struct WeatherView: View {
                 }
             } else {
                 Text("暂无多模型合成数据，刷新天气后按 ECMWF/CMA/GFS/ICON 等权中位数合成温度。")
-                    .font(.subheadline)
+                    .font(ZK.fontSub)
                     .foregroundStyle(ZK.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -1196,25 +1233,31 @@ struct WeatherView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text(dayLabel(day.date))
-                    .font(.subheadline.bold())
+                    .font(ZK.fontSubBold)
                     .foregroundStyle(ZK.textPrimary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .layoutPriority(2)
                 Label(WeatherText.text(code: day.weatherCode),
                       systemImage: WeatherText.symbol(code: day.weatherCode))
-                    .font(.caption)
+                    .font(ZK.fontCaption)
                     .foregroundStyle(ZK.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                 Spacer(minLength: 8)
                 Text("\(FPFormat.number(day.minTemp, digits: 0))° – \(FPFormat.number(day.maxTemp, digits: 0))°")
-                    .font(.subheadline)
+                    .font(ZK.fontSub)
                     .foregroundStyle(ZK.textPrimary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                    .fixedSize(horizontal: true, vertical: true)
             }
             FPTempRangeBar(minTemp: day.minTemp, maxTemp: day.maxTemp,
                            weekMin: weekMin, weekMax: weekMax)
                 .accessibilityHidden(true)
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
+        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(dayLabel(day.date)) \(WeatherText.text(code: day.weatherCode))，\(FPFormat.number(day.minTemp, digits: 0)) 到 \(FPFormat.number(day.maxTemp, digits: 0)) 度")
     }
@@ -1316,6 +1359,8 @@ struct ElectricityView: View {
                 linkText: $airconLink
             )
         }
+        .listSectionSpacing(.compact)
+        .environment(\.defaultMinListRowHeight, 40)
         .scrollContentBackground(.hidden)
         .background(ZK.background)
         .navigationTitle("电费")
@@ -1337,21 +1382,23 @@ struct ElectricityView: View {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: icon)
                     .foregroundStyle(ZK.primary)
+                    .frame(width: 22, alignment: .center)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     if let value = record?.value {
                         Text("\(FPFormat.number(value, digits: kind == "lighting" ? 2 : 1)) \(unit)")
-                            .font(.title3.bold())
+                            .font(ZK.fontCardTitle)
                             .foregroundStyle(record?.isLow == true ? ZK.danger : ZK.textPrimary)
-                            .fixedSize(horizontal: false, vertical: true)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                     } else {
                         Text("暂无记录")
-                            .font(.title3.bold())
+                            .font(ZK.fontCardTitle)
                             .foregroundStyle(ZK.textSecondary)
                     }
                     if let room = record?.roomText, !room.isEmpty {
                         Text(room)
-                            .font(.caption)
+                            .font(ZK.fontCaption)
                             .foregroundStyle(ZK.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -1362,21 +1409,23 @@ struct ElectricityView: View {
                         }
                         return parts.joined(separator: " · ")
                     } ?? "可手动记录，或粘贴绑定链接后只读刷新。")
-                        .font(.caption)
+                        .font(ZK.fontCaption)
                         .foregroundStyle(ZK.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
                 if record?.isLow == true {
                     FPBadge(text: "低于低线", tint: ZK.danger)
+                        .fixedSize()
                 }
             }
-            .padding(.vertical, 4)
+            .padding(.vertical, 2)
+            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
 
             if record?.isLow == true {
                 Label("已低于低线 \(FPFormat.number(threshold, digits: 0)) \(unit)，建议尽快到微信官方充值。",
                       systemImage: "exclamationmark.triangle.fill")
-                    .font(.subheadline)
+                    .font(ZK.fontSub)
                     .foregroundStyle(ZK.danger)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
@@ -1516,7 +1565,7 @@ struct LexiaotongView: View {
             Section {
                 Label {
                     Text("知课不保存乐校通账号，不读取余额，不连接蓝牙，不参与支付。若未安装对应 App 或扫码失败，请在乐校通官方 App 或小程序内重试，知课无法代为操作设备。")
-                        .font(.caption)
+                        .font(ZK.fontCaption)
                         .foregroundStyle(ZK.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 } icon: {
@@ -1534,18 +1583,19 @@ struct LexiaotongView: View {
     private func stepRow(number: Int, text: String) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Text("\(number)")
-                .font(.caption.bold())
+                .font(ZK.fontCaptionBold)
                 .foregroundStyle(Color.white)
                 .frame(width: 22, height: 22)
                 .background(ZK.primary, in: Circle())
                 .accessibilityHidden(true)
             Text(text)
-                .font(.subheadline)
+                .font(ZK.fontSub)
                 .foregroundStyle(ZK.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
+        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("第 \(number) 步：\(text)")
     }
@@ -1614,14 +1664,14 @@ struct ChaoxingView: View {
     var body: some View {
         List {
             Section {
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 8) {
                     Label(bound ? "已绑定学习通（只读同步）" : "尚未绑定学习通",
                           systemImage: bound ? "checkmark.circle.fill" : "link.badge.plus")
-                        .font(.subheadline.bold())
+                        .font(ZK.fontSubBold)
                         .foregroundStyle(bound ? ZK.success : ZK.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
                     Text("作业、考试、通知、课件只读查看；忽略的条目不再提醒。")
-                        .font(.caption)
+                        .font(ZK.fontCaption)
                         .foregroundStyle(ZK.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                     if bound {
@@ -1652,7 +1702,7 @@ struct ChaoxingView: View {
             Section {
                 Label {
                     Text("知课不自动答题、不代签、不刷课、不刷视频或任务点。签到只能由你本人手动完成：位置签到使用手机真实定位，手势、签到码与验证码由你本人输入，知课不自动填充；人脸签到需到学习通内完成。")
-                        .font(.caption)
+                        .font(ZK.fontCaption)
                         .foregroundStyle(ZK.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 } icon: {
@@ -1724,22 +1774,24 @@ struct ChaoxingView: View {
 
     @ViewBuilder
     private func itemRow(_ item: ChaoxingItem) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: icon(for: item.kind))
                     .foregroundStyle(item.ignored ? ZK.textSecondary : ZK.primary)
+                    .frame(width: 22, alignment: .center)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     if !item.courseName.isEmpty {
                         Text(item.courseName)
-                            .font(.caption)
+                            .font(ZK.fontCaption)
                             .foregroundStyle(ZK.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Text(item.title)
-                        .font(.subheadline.bold())
+                        .font(ZK.fontSubBold)
                         .foregroundStyle(item.ignored ? ZK.textSecondary : ZK.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     HStack(spacing: 6) {
                         if item.kind == "签到", !item.signKind.isEmpty {
                             FPBadge(text: "\(item.signKind)签到")
@@ -1751,15 +1803,15 @@ struct ChaoxingView: View {
                             FPBadge(text: "已忽略", tint: ZK.textSecondary)
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     if let deadline = item.deadline {
                         Text(deadlineText(deadline))
-                            .font(.caption)
+                            .font(ZK.fontCaption)
                             .foregroundStyle(deadline < Date() && !item.ignored
                                              ? ZK.danger : ZK.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                Spacer(minLength: 0)
             }
 
             Toggle(isOn: Binding(
@@ -1767,7 +1819,7 @@ struct ChaoxingView: View {
                 set: { _ in onToggleIgnore(item.id) }
             )) {
                 Text("忽略提醒")
-                    .font(.subheadline)
+                    .font(ZK.fontSub)
                     .foregroundStyle(ZK.textPrimary)
             }
             .tint(ZK.primary)
@@ -1779,14 +1831,17 @@ struct ChaoxingView: View {
                 } label: {
                     Label(item.signKind == "人脸" ? "手动签到（人脸需到学习通）" : "手动签到",
                           systemImage: "hand.tap.fill")
-                        .font(.subheadline.bold())
+                        .font(ZK.fontSubBold)
                         .foregroundStyle(ZK.primary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                 }
                 .buttonStyle(.plain)
                 .accessibilityHint("打开确认页后由你本人完成签到")
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 2)
+        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
     }
 
     private func deadlineText(_ deadline: Date) -> String {
@@ -1813,7 +1868,7 @@ struct ChaoxingView: View {
                 Section {
                     Label {
                         Text(signGuidance(item))
-                            .font(.caption)
+                            .font(ZK.fontCaption)
                             .foregroundStyle(ZK.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     } icon: {

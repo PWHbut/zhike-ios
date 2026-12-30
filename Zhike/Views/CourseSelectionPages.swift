@@ -18,13 +18,13 @@ private struct CSBanner: View {
                 .foregroundStyle(tint)
                 .accessibilityHidden(true)
             Text(text)
-                .font(.subheadline)
+                .font(ZK.fontSub)
                 .foregroundStyle(ZK.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
+        .padding(16)
         .zkCard()
         .accessibilityElement(children: .combine)
     }
@@ -36,12 +36,13 @@ private struct CSBadge: View {
 
     var body: some View {
         Text(text)
-            .font(.caption2.bold())
+            .font(ZK.fontMicroBold)
             .foregroundStyle(tint)
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
             .background(tint.opacity(0.14), in: Capsule())
-            .fixedSize(horizontal: false, vertical: true)
+            .lineLimit(1)
+            .fixedSize()
     }
 }
 
@@ -159,23 +160,23 @@ struct CourseSelectionView: View {
                         : "数据来源：本地推导（课表/成绩/培养计划）",
                       systemImage: poolAvailable ? "checkmark.seal.fill"
                         : "info.circle.fill")
-                    .font(.subheadline.bold())
+                    .font(ZK.fontSubBold)
                     .foregroundStyle(poolAvailable ? ZK.success : ZK.warning)
                     .fixedSize(horizontal: false, vertical: true)
                 if let pool = state.coursePool, poolAvailable,
                    let fetchedAt = pool.fetchedAt {
                     Text("更新于 \(ZKFormat.dateTime(fetchedAt)) · 共 \(pool.courses.count) 门")
-                        .font(.caption)
+                        .font(ZK.fontCaption)
                         .foregroundStyle(ZK.textSecondary)
                 }
                 if let message = state.coursePoolMessage {
                     Text(message)
-                        .font(.caption)
+                        .font(ZK.fontCaption)
                         .foregroundStyle(ZK.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 } else if !poolAvailable, state.isLoggedIn {
                     Text("教务选课接口暂未取到可选池，下方已选来自本学期课表、可选参考来自培养计划未修课程，不冒充教务可选数据。")
-                        .font(.caption)
+                        .font(ZK.fontCaption)
                         .foregroundStyle(ZK.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -194,7 +195,7 @@ struct CourseSelectionView: View {
                 .disabled(isRefreshing || !state.isLoggedIn)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(14)
+            .padding(16)
             .zkCard()
             .csCardRow()
         }
@@ -208,13 +209,15 @@ struct CourseSelectionView: View {
                 HStack(spacing: 10) {
                     Image(systemName: "safari.fill")
                         .foregroundStyle(ZK.primary)
+                        .frame(width: 22)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("打开教务官方选课页")
-                            .font(.body.bold())
+                            .font(ZK.fontBodyBold)
                             .foregroundStyle(ZK.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
                         Text("在浏览器打开学校教务选课页面，需本人登录后选课；知课不代选、不提交")
-                            .font(.caption)
+                            .font(ZK.fontCaption)
                             .foregroundStyle(ZK.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -252,27 +255,34 @@ struct CourseSelectionView: View {
 
     private func courseRow(_ course: SelectionCourse) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(course.name)
-                    .font(.subheadline.bold())
+                    .font(ZK.fontSubBold)
                     .foregroundStyle(ZK.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
-                if !course.type.isEmpty {
-                    CSBadge(text: course.type)
-                }
-                if course.selected == true {
-                    CSBadge(text: "已选", tint: ZK.success)
-                }
-                Spacer(minLength: 0)
+                    .layoutPriority(1)
+                Spacer(minLength: 8)
                 Text(course.credit.map { "\(creditText($0)) 学分" } ?? "学分未知")
-                    .font(.caption)
+                    .font(ZK.fontCaption)
                     .foregroundStyle(ZK.textSecondary)
                     .monospacedDigit()
+                    .fixedSize()
+            }
+            if !course.type.isEmpty || course.selected == true {
+                HStack(spacing: 6) {
+                    if !course.type.isEmpty {
+                        CSBadge(text: course.type)
+                    }
+                    if course.selected == true {
+                        CSBadge(text: "已选", tint: ZK.success)
+                    }
+                    Spacer(minLength: 0)
+                }
             }
             let details = detailLines(course)
             ForEach(Array(details.enumerated()), id: \.offset) { _, line in
                 Text(line)
-                    .font(.caption)
+                    .font(ZK.fontCaption)
                     .foregroundStyle(ZK.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -318,7 +328,7 @@ struct CourseSelectionView: View {
         Section("说明") {
             Label {
                 Text("本页只读：只查询展示，不代选、不退选、不提交，也不改变你的真实课表。可选课程的容量/余量以教务接口返回为准，未返回的字段记未知；本地推导的可选参考只是培养计划未修课程，不代表本学期一定开课或可选。正式选课请打开上方教务官方页，由本人登录完成。")
-                    .font(.caption)
+                    .font(ZK.fontCaption)
                     .foregroundStyle(ZK.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             } icon: {

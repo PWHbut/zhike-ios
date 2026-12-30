@@ -21,13 +21,13 @@ private struct GPBanner: View {
                 .foregroundStyle(tint)
                 .accessibilityHidden(true)
             Text(text)
-                .font(.subheadline)
+                .font(ZK.fontSub)
                 .foregroundStyle(ZK.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
+        .padding(16)
         .zkCard()
         .accessibilityElement(children: .combine)
     }
@@ -43,24 +43,25 @@ private struct GPKPICard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Label(title, systemImage: icon)
-                .font(.caption)
+                .font(ZK.fontCaption)
                 .foregroundStyle(ZK.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             Text(value)
-                .font(.title3.bold())
+                .font(ZK.fontCardTitle)
                 .foregroundStyle(tint)
                 .monospacedDigit()
-                .fixedSize(horizontal: false, vertical: true)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
             if let subtitle {
                 Text(subtitle)
-                    .font(.caption)
+                    .font(ZK.fontCaption)
                     .foregroundStyle(ZK.textSecondary)
                     .monospacedDigit()
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
+        .padding(16)
         .zkCard()
         .accessibilityElement(children: .combine)
     }
@@ -72,12 +73,13 @@ private struct GPBadge: View {
 
     var body: some View {
         Text(text)
-            .font(.caption2.bold())
+            .font(ZK.fontMicroBold)
             .foregroundStyle(tint)
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
             .background(tint.opacity(0.14), in: Capsule())
-            .fixedSize(horizontal: false, vertical: true)
+            .lineLimit(1)
+            .fixedSize()
     }
 }
 
@@ -230,7 +232,7 @@ struct GradeSandboxView: View {
 
     private var resultSection: some View {
         Section("预测结果（实时重算）") {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: ZK.spacing)],
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 132), spacing: ZK.spacing)],
                       spacing: ZK.spacing) {
                 GPKPICard(title: "预测 GPA",
                           value: GPFormat.optional(result.projectedGPA),
@@ -263,11 +265,11 @@ struct GradeSandboxView: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 12) {
                     Text("目标 GPA")
-                        .font(.subheadline)
+                        .font(ZK.fontSub)
                         .foregroundStyle(ZK.textPrimary)
                     Spacer(minLength: 8)
                     Text(GPFormat.number(targetGPA, digits: 2))
-                        .font(.headline)
+                        .font(ZK.fontCardTitle)
                         .monospacedDigit()
                         .foregroundStyle(ZK.primary)
                 }
@@ -276,7 +278,7 @@ struct GradeSandboxView: View {
                     .accessibilityLabel("目标 GPA")
                     .accessibilityValue(GPFormat.number(targetGPA, digits: 2))
                 Text(feasibilityText)
-                    .font(.subheadline)
+                    .font(ZK.fontSub)
                     .foregroundStyle(feasibilityTint)
                     .fixedSize(horizontal: false, vertical: true)
                 if let maxGPA = GradeSandboxMath.projectedGPA(
@@ -284,7 +286,7 @@ struct GradeSandboxView: View {
                    let passGPA = GradeSandboxMath.projectedGPA(
                     grades: state.grades, courses: courses, assumingUniformScore: 60) {
                     Text("假设课全满分最高 GPA \(GPFormat.number(maxGPA, digits: 2)) · 全 60 分 GPA \(GPFormat.number(passGPA, digits: 2))")
-                        .font(.caption)
+                        .font(ZK.fontCaption)
                         .foregroundStyle(ZK.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -327,17 +329,21 @@ struct GradeSandboxView: View {
                          tint: ZK.textSecondary)
                     .gpCardRow()
             } else {
-                HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 8) {
                     Text("全部设为")
-                        .font(.caption)
+                        .font(ZK.fontCaption)
                         .foregroundStyle(ZK.textSecondary)
-                    ForEach([60, 75, 85, 95], id: \.self) { score in
-                        Button("\(score) 分") { setAllScores(Double(score)) }
-                            .font(.caption.bold())
-                            .buttonStyle(.bordered)
-                            .accessibilityLabel("全部假设课程设为 \(score) 分")
+                    HStack(spacing: 8) {
+                        ForEach([60, 75, 85, 95], id: \.self) { score in
+                            Button("\(score) 分") { setAllScores(Double(score)) }
+                                .font(ZK.fontCaptionBold)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                                .frame(maxWidth: .infinity)
+                                .buttonStyle(.bordered)
+                                .accessibilityLabel("全部假设课程设为 \(score) 分")
+                        }
                     }
-                    Spacer(minLength: 0)
                 }
                 ForEach(courses) { course in
                     courseRow(course)
@@ -366,9 +372,10 @@ struct GradeSandboxView: View {
                 Toggle(isOn: includedBinding(course.id)) {
                     HStack(spacing: 8) {
                         Text(course.name)
-                            .font(.subheadline.bold())
+                            .font(ZK.fontSubBold)
                             .foregroundStyle(ZK.textPrimary)
                             .fixedSize(horizontal: false, vertical: true)
+                            .layoutPriority(1)
                         GPBadge(text: course.source.label,
                                 tint: course.source == .failedRetake ? ZK.danger : ZK.primary)
                     }
@@ -377,14 +384,15 @@ struct GradeSandboxView: View {
             }
             HStack(spacing: 12) {
                 Text("假设分数")
-                    .font(.caption)
+                    .font(ZK.fontCaption)
                     .foregroundStyle(ZK.textSecondary)
+                    .fixedSize()
                 Slider(value: scoreBinding(course.id), in: 0...100, step: 1)
                     .tint(course.assumedScore >= 60 ? ZK.primary : ZK.danger)
                     .accessibilityLabel("\(course.name)假设分数")
                     .accessibilityValue("\(Int(course.assumedScore.rounded())) 分")
                 Text("\(Int(course.assumedScore.rounded()))")
-                    .font(.headline)
+                    .font(ZK.fontCardTitle)
                     .monospacedDigit()
                     .foregroundStyle(course.assumedScore >= 60 ? ZK.textPrimary : ZK.danger)
                     .frame(minWidth: 36, alignment: .trailing)
@@ -392,8 +400,9 @@ struct GradeSandboxView: View {
             Stepper(value: creditBinding(course.id), in: 0...10, step: 0.5) {
                 Text("学分 \(GPFormat.number(course.credit))"
                      + (course.creditIsAssumed ? "（估算，可改）" : ""))
-                    .font(.caption)
+                    .font(ZK.fontCaption)
                     .foregroundStyle(ZK.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .accessibilityLabel("\(course.name)学分")
             .accessibilityValue("\(GPFormat.number(course.credit)) 学分")
@@ -409,7 +418,7 @@ struct GradeSandboxView: View {
                 .autocorrectionDisabled(true)
             Stepper(value: $newCourseCredit, in: 0.5...10, step: 0.5) {
                 Text("学分 \(GPFormat.number(newCourseCredit))")
-                    .font(.subheadline)
+                    .font(ZK.fontSub)
                     .foregroundStyle(ZK.textPrimary)
             }
             Button {
@@ -436,7 +445,7 @@ struct GradeSandboxView: View {
             .disabled(courses.isEmpty)
             if let notice {
                 Text(notice)
-                    .font(.caption)
+                    .font(ZK.fontCaption)
                     .foregroundStyle(ZK.success)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -447,15 +456,16 @@ struct GradeSandboxView: View {
                     HStack(spacing: 10) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(scenario.name)
-                                .font(.subheadline.bold())
+                                .font(ZK.fontSubBold)
                                 .foregroundStyle(ZK.textPrimary)
                                 .fixedSize(horizontal: false, vertical: true)
+                                .layoutPriority(1)
                             Text("\(scenario.courses.count) 门假设课"
                                  + (scenario.targetGPA.map {
                                      " · 目标 GPA \(GPFormat.number($0, digits: 2))"
                                  } ?? "")
                                  + " · \(ZKFormat.dateTime(scenario.updatedAt))")
-                                .font(.caption)
+                                .font(ZK.fontCaption)
                                 .foregroundStyle(ZK.textSecondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -464,7 +474,7 @@ struct GradeSandboxView: View {
                             GPBadge(text: "已载入", tint: ZK.success)
                         }
                         Image(systemName: "chevron.right")
-                            .font(.caption.bold())
+                            .font(ZK.fontCaptionBold)
                             .foregroundStyle(ZK.textSecondary)
                             .accessibilityHidden(true)
                     }
@@ -494,7 +504,7 @@ struct GradeSandboxView: View {
         Section("计算口径") {
             Label {
                 Text("绩点换算与成绩页 GPA 同一口径（90+ 为 4.0 的段位制）；等级制成绩不计入 GPA 与均分，其通过学分计入已获。未通过课程按重修假设时，预测会先剔除旧成绩再计入假设分，同一门课不算两次。现有数据无课程属性，无法像教务口径那样排除公选，基线与成绩页保持一致。")
-                    .font(.caption)
+                    .font(ZK.fontCaption)
                     .foregroundStyle(ZK.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             } icon: {
@@ -678,35 +688,35 @@ struct StudyTreeView: View {
                 if let plan = state.trainingPlan, !plan.planCourses.isEmpty {
                     Label("数据来源：\(plan.source.isEmpty ? "教务培养方案" : plan.source)",
                           systemImage: "checkmark.seal.fill")
-                        .font(.subheadline.bold())
+                        .font(ZK.fontSubBold)
                         .foregroundStyle(ZK.success)
                         .fixedSize(horizontal: false, vertical: true)
                     Text("计划课程 \(plan.planCourses.count) 门"
                          + (plan.fetchedAt.map {
                              " · 更新于 \(ZKFormat.dateTime($0))"
                          } ?? ""))
-                        .font(.caption)
+                        .font(ZK.fontCaption)
                         .foregroundStyle(ZK.textSecondary)
                 } else {
                     Label("数据来源：本地派生（成绩 + 本学期课表）",
                           systemImage: "info.circle.fill")
-                        .font(.subheadline.bold())
+                        .font(ZK.fontSubBold)
                         .foregroundStyle(ZK.warning)
                         .fixedSize(horizontal: false, vertical: true)
                     Text("尚未取到教务培养方案修读树，未修计划与分类要求未知，下拉可重新同步。")
-                        .font(.caption)
+                        .font(ZK.fontCaption)
                         .foregroundStyle(ZK.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if let message = state.trainingPlanMessage {
                     Text(message)
-                        .font(.caption)
+                        .font(ZK.fontCaption)
                         .foregroundStyle(ZK.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(14)
+            .padding(16)
             .zkCard()
             .gpCardRow()
         }
@@ -714,7 +724,7 @@ struct StudyTreeView: View {
 
     private func summarySection(_ tree: StudyTree) -> some View {
         Section("修读总览") {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: ZK.spacing)],
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 132), spacing: ZK.spacing)],
                       spacing: ZK.spacing) {
                 GPKPICard(title: "已获学分",
                           value: "\(GPFormat.number(tree.earnedCredit)) 学分",
@@ -752,21 +762,21 @@ struct StudyTreeView: View {
         Section {
             VStack(alignment: .leading, spacing: 6) {
                 Label("数据不完整（partial）", systemImage: "exclamationmark.triangle.fill")
-                    .font(.subheadline.bold())
+                    .font(ZK.fontSubBold)
                     .foregroundStyle(ZK.warning)
                 ForEach(tree.partialReasons, id: \.self) { reason in
                     Text("· \(reason)")
-                        .font(.caption)
+                        .font(ZK.fontCaption)
                         .foregroundStyle(ZK.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Text("毕业学分结论请以教务培养方案核对为准。")
-                    .font(.caption)
+                    .font(ZK.fontCaption)
                     .foregroundStyle(ZK.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(14)
+            .padding(16)
             .zkCard()
             .gpCardRow()
         }
@@ -794,7 +804,7 @@ struct StudyTreeView: View {
                 DisclosureGroup(isExpanded: expansionBinding(category.name)) {
                     if nodes.isEmpty {
                         Text("该分类暂无课程节点")
-                            .font(.caption)
+                            .font(ZK.fontCaption)
                             .foregroundStyle(ZK.textSecondary)
                     } else {
                         ForEach(nodes) { node in
@@ -812,16 +822,17 @@ struct StudyTreeView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Text(category.name)
-                    .font(.headline)
+                    .font(ZK.fontCardTitle)
                     .foregroundStyle(ZK.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
                 if category.isPublicElective {
                     GPBadge(text: "公选不计 GPA", tint: ZK.textSecondary)
                 }
                 Spacer(minLength: 0)
             }
             Text(categoryStatsText(category))
-                .font(.caption)
+                .font(ZK.fontCaption)
                 .foregroundStyle(ZK.textSecondary)
                 .monospacedDigit()
                 .fixedSize(horizontal: false, vertical: true)
@@ -863,12 +874,13 @@ struct StudyTreeView: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(node.name)
-                    .font(.subheadline)
+                    .font(ZK.fontSub)
                     .foregroundStyle(ZK.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
                 if !node.detail.isEmpty {
                     Text(node.detail)
-                        .font(.caption)
+                        .font(ZK.fontCaption)
                         .foregroundStyle(ZK.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -876,13 +888,14 @@ struct StudyTreeView: View {
             Spacer(minLength: 8)
             VStack(alignment: .trailing, spacing: 2) {
                 Text(node.state.label)
-                    .font(.caption.bold())
+                    .font(ZK.fontCaptionBold)
                     .foregroundStyle(stateTint(node.state))
                 Text(node.credit.map { "\(GPFormat.number($0)) 学分" } ?? "学分未知")
-                    .font(.caption)
+                    .font(ZK.fontCaption)
                     .foregroundStyle(ZK.textSecondary)
                     .monospacedDigit()
             }
+            .fixedSize()
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .combine)

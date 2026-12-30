@@ -47,12 +47,14 @@ struct ScheduleExtrasSettingsRows: View {
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("恢复全部课程默认颜色")
-                                .font(.body).foregroundStyle(ZK.primary)
+                                .font(ZK.fontBody).foregroundStyle(ZK.primary)
+                                .fixedSize(horizontal: false, vertical: true)
                             Text("已自定义 \(extrasStore.customColors.count) 门课，恢复后用自适应色")
-                                .font(.caption).foregroundStyle(ZK.textSecondary)
+                                .font(ZK.fontCaption).foregroundStyle(ZK.textSecondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
-                        Spacer()
+                        .layoutPriority(1)
+                        Spacer(minLength: 8)
                     }
                     .padding(.vertical, 8)
                     .contentShape(Rectangle())
@@ -64,12 +66,12 @@ struct ScheduleExtrasSettingsRows: View {
             }
             if extrasStore.loadFailed {
                 Text("课表增强的本地数据损坏读不出，已保留原文备份；新写入的数据可正常保存。")
-                    .font(.caption).foregroundStyle(ZK.warning)
+                    .font(ZK.fontCaption).foregroundStyle(ZK.warning)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.vertical, 6)
             } else if !extrasStore.lastSaveSucceeded {
                 Text("课表增强数据上次保存未通过回读校验，请检查本机存储空间后重试。")
-                    .font(.caption).foregroundStyle(ZK.warning)
+                    .font(ZK.fontCaption).foregroundStyle(ZK.warning)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.vertical, 6)
             }
@@ -97,12 +99,13 @@ private struct ScheduleExtrasToggleRow: View {
     var body: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.body).foregroundStyle(ZK.textPrimary)
+                Text(title).font(ZK.fontBody).foregroundStyle(ZK.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
-                Text(subtitle).font(.caption).foregroundStyle(ZK.textSecondary)
+                Text(subtitle).font(ZK.fontCaption).foregroundStyle(ZK.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer()
+            .layoutPriority(1)
+            Spacer(minLength: 8)
             Toggle(title, isOn: $isOn)
                 .labelsHidden()
                 .tint(ZK.primary)
@@ -131,27 +134,30 @@ struct ScheduleListView: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: ZK.spacing) {
+            LazyVStack(alignment: .leading, spacing: 12) {
                 if listSections.isEmpty {
                     Text("没有符合筛选的课程")
-                        .font(.subheadline).foregroundStyle(ZK.textSecondary)
+                        .font(ZK.fontSub).foregroundStyle(ZK.textSecondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(14)
+                        .padding(16)
                         .zkCard()
                 }
                 ForEach(listSections, id: \.weekday) { section in
                     HStack(spacing: 8) {
                         Text(section.title)
-                            .font(.headline).foregroundStyle(ZK.textPrimary)
+                            .font(ZK.fontCardTitle).foregroundStyle(ZK.textPrimary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
                         if section.weekday == todayWeekdayValue {
                             Text("今天")
-                                .font(.caption2.bold()).foregroundStyle(Color.white)
+                                .font(ZK.fontMicroBold).foregroundStyle(Color.white)
                                 .padding(.horizontal, 6).padding(.vertical, 2)
                                 .background(ZK.primary, in: Capsule())
                         }
-                        Spacer()
+                        Spacer(minLength: 8)
                         Text("\(section.courses.count) 门")
-                            .font(.caption).foregroundStyle(ZK.textSecondary)
+                            .font(ZK.fontCaption).foregroundStyle(ZK.textSecondary)
+                            .fixedSize()
                     }
                     ForEach(section.courses) { course in
                         Button {
@@ -182,39 +188,44 @@ struct TermGradeListView: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: ZK.spacing) {
+            LazyVStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(term).font(.headline).foregroundStyle(ZK.textPrimary)
+                    Text(term).font(ZK.fontCardTitle).foregroundStyle(ZK.textPrimary)
                     Text("教务课表接口只提供当前学期排课，历史学期没有排课数据；下面是该学期已出成绩的课程。切回当前学期可看课表。")
-                        .font(.caption).foregroundStyle(ZK.textSecondary)
+                        .font(ZK.fontCaption).foregroundStyle(ZK.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(14)
+                .padding(16)
                 .zkCard()
                 if grades.isEmpty {
                     Text("该学期暂无已出成绩课程")
-                        .font(.subheadline).foregroundStyle(ZK.textSecondary)
+                        .font(ZK.fontSub).foregroundStyle(ZK.textSecondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(14)
+                        .padding(16)
                         .zkCard()
                 }
                 ForEach(grades) { grade in
                     HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(grade.courseName)
-                                .font(.headline).foregroundStyle(ZK.textPrimary)
+                                .font(ZK.fontCardTitle).foregroundStyle(ZK.textPrimary)
                                 .fixedSize(horizontal: false, vertical: true)
+                                .layoutPriority(1)
                             Text("\(grade.term) · \(String(format: "%.1f", grade.credit)) 学分")
-                                .font(.caption).foregroundStyle(ZK.textSecondary)
+                                .font(ZK.fontCaption).foregroundStyle(ZK.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
-                        Spacer()
+                        Spacer(minLength: 8)
                         Text(grade.displayScore)
-                            .font(.title3.bold()).monospacedDigit()
+                            .font(ZK.fontCardTitle).monospacedDigit()
                             .foregroundStyle(ZK.primary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .fixedSize()
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(12)
+                    .padding(16)
                     .zkCard()
                     .accessibilityElement(children: .combine)
                 }
@@ -250,7 +261,7 @@ struct CourseDetailView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: ZK.spacing) {
+                VStack(alignment: .leading, spacing: 12) {
                     detailHeader
                     if detailStore.rescheduleMarkEnabled {
                         rescheduleSection
@@ -300,12 +311,16 @@ struct CourseDetailView: View {
                 RoundedRectangle(cornerRadius: 3)
                     .fill(detailColor)
                     .frame(width: 5, height: 28)
-                Text(course.name).font(.title3.bold())
+                Text(course.name).font(ZK.fontCardTitle)
                     .foregroundStyle(ZK.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
-                Spacer()
+                    .layoutPriority(1)
+                Spacer(minLength: 0)
             }
-            HStack(spacing: 6) {
+            // 徽章自适应换行：四个徽章 + 大字号也不溢出卡片。
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 72, maximum: 120),
+                                         spacing: 6, alignment: .leading)],
+                      alignment: .leading, spacing: 6) {
                 if detailIsCustom { detailBadge(text: "自加课", color: ZK.primary) }
                 if isConflict { detailBadge(text: "时间冲突", color: ZK.danger) }
                 if detailMark != nil { detailBadge(text: "已调课", color: ZK.warning) }
@@ -324,7 +339,7 @@ struct CourseDetailView: View {
             detailInfoRow(label: "周次", value: course.weeks.isEmpty ? "未标注" : course.weeks)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
+        .padding(16)
         .zkCard()
     }
 
@@ -342,25 +357,25 @@ struct CourseDetailView: View {
         if let mark = detailMark {
             VStack(alignment: .leading, spacing: 6) {
                 Label("调课标记", systemImage: "arrow.triangle.2.circlepath")
-                    .font(.headline).foregroundStyle(ZK.warning)
+                    .font(ZK.fontCardTitle).foregroundStyle(ZK.warning)
                 Text(mark.detail)
-                    .font(.subheadline).foregroundStyle(ZK.textPrimary)
+                    .font(ZK.fontSub).foregroundStyle(ZK.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
                 Text("\(mark.source.label) · 检测于 \(ZKFormat.dateTime(mark.detectedAt))")
-                    .font(.caption).foregroundStyle(ZK.textSecondary)
+                    .font(ZK.fontCaption).foregroundStyle(ZK.textSecondary)
                 Button("清除标记") { detailStore.clearMark(for: course) }
-                    .font(.subheadline.bold()).foregroundStyle(ZK.primary)
+                    .font(ZK.fontSubBold).foregroundStyle(ZK.primary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(14)
+            .padding(16)
             .background(ZK.warning.opacity(0.12),
                         in: RoundedRectangle(cornerRadius: ZK.radiusCard))
         } else {
             Text("未检测到调课（与上次同步课表及变动留档对比；首次启用只建立对比基线）。")
-                .font(.caption).foregroundStyle(ZK.textSecondary)
+                .font(ZK.fontCaption).foregroundStyle(ZK.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(14)
+                .padding(16)
                 .zkCard()
         }
     }
@@ -368,38 +383,43 @@ struct CourseDetailView: View {
     private var notesSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("课程笔记").font(.headline).foregroundStyle(ZK.textPrimary)
+                Text("课程笔记").font(ZK.fontCardTitle).foregroundStyle(ZK.textPrimary)
                 Spacer()
                 Text(detailNotes.isEmpty ? "暂无" : "\(detailNotes.count) 条")
-                    .font(.caption).foregroundStyle(ZK.textSecondary)
+                    .font(ZK.fontCaption).foregroundStyle(ZK.textSecondary)
+                    .fixedSize()
             }
             if detailNotes.isEmpty {
                 Text("记下作业要求、复习重点等，只存本机，调课后仍跟着这门课。")
-                    .font(.caption).foregroundStyle(ZK.textSecondary)
+                    .font(ZK.fontCaption).foregroundStyle(ZK.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             ForEach(detailNotes) { note in
                 VStack(alignment: .leading, spacing: 6) {
                     Text(note.text)
-                        .font(.subheadline).foregroundStyle(ZK.textPrimary)
+                        .font(ZK.fontSub).foregroundStyle(ZK.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 12) {
                         Text("更新于 \(ZKFormat.dateTime(note.updatedAt))")
-                            .font(.caption).foregroundStyle(ZK.textSecondary)
-                        Spacer()
+                            .font(ZK.fontCaption).foregroundStyle(ZK.textSecondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                        Spacer(minLength: 8)
                         Button {
                             editingNoteID = note.id
                             noteDraft = note.text
                         } label: {
                             Label("编辑", systemImage: "pencil")
-                                .font(.caption.bold())
+                                .font(ZK.fontCaptionBold)
+                                .fixedSize()
                         }
                         .foregroundStyle(ZK.primary)
                         Button {
                             pendingDeleteNote = note
                         } label: {
                             Label("删除", systemImage: "trash")
-                                .font(.caption.bold())
+                                .font(ZK.fontCaptionBold)
+                                .fixedSize()
                         }
                         .foregroundStyle(ZK.danger)
                     }
@@ -410,7 +430,7 @@ struct CourseDetailView: View {
                             in: RoundedRectangle(cornerRadius: ZK.radiusSmall))
             }
             TextEditor(text: $noteDraft)
-                .frame(minHeight: 72)
+                .frame(maxWidth: .infinity, minHeight: 72)
                 .padding(8)
                 .background(ZK.cardElevated,
                             in: RoundedRectangle(cornerRadius: ZK.radiusSmall))
@@ -425,7 +445,7 @@ struct CourseDetailView: View {
                         editingNoteID = nil
                         noteDraft = ""
                     }
-                    .font(.subheadline).foregroundStyle(ZK.textSecondary)
+                    .font(ZK.fontSub).foregroundStyle(ZK.textSecondary)
                 }
                 Spacer()
                 Button(editingNoteID == nil ? "添加笔记" : "保存修改") {
@@ -438,7 +458,7 @@ struct CourseDetailView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
+        .padding(16)
         .zkCard()
     }
 
@@ -456,16 +476,16 @@ struct CourseDetailView: View {
     @ViewBuilder
     private var colorSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("课程颜色").font(.headline).foregroundStyle(ZK.textPrimary)
+            Text("课程颜色").font(ZK.fontCardTitle).foregroundStyle(ZK.textPrimary)
             if detailIsCustom {
                 Text("自加课颜色在自加课编辑中修改，此处不覆盖。")
-                    .font(.caption).foregroundStyle(ZK.textSecondary)
+                    .font(ZK.fontCaption).foregroundStyle(ZK.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 Text(detailStore.hasCustomColor(for: course)
                      ? "当前为自定义颜色，优先于自适应色，课表与概览同步显示。"
                      : "当前为自适应颜色，选一个颜色后同名课程时段一并生效。")
-                    .font(.caption).foregroundStyle(ZK.textSecondary)
+                    .font(ZK.fontCaption).foregroundStyle(ZK.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 44), spacing: 10)],
                           spacing: 10) {
@@ -492,33 +512,38 @@ struct CourseDetailView: View {
                     }
                 }
                 Button("恢复默认颜色") { detailStore.resetCustomColor(course: course) }
-                    .font(.subheadline.bold())
+                    .font(ZK.fontSubBold)
                     .foregroundStyle(detailStore.hasCustomColor(for: course)
                                      ? ZK.primary : ZK.textSecondary)
                     .disabled(!detailStore.hasCustomColor(for: course))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
+        .padding(16)
         .zkCard()
     }
 
     private func detailBadge(text: String, color: Color) -> some View {
         Text(text)
-            .font(.caption2.bold())
+            .font(ZK.fontMicroBold)
             .foregroundStyle(color)
             .padding(.horizontal, 6).padding(.vertical, 2)
+            .frame(maxWidth: .infinity)
             .background(color.opacity(0.14), in: Capsule())
-            .fixedSize()
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
     }
 
     private func detailInfoRow(label: String, value: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(label).font(.subheadline).foregroundStyle(ZK.textSecondary)
+            Text(label).font(ZK.fontSub).foregroundStyle(ZK.textSecondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
                 .frame(width: 64, alignment: .leading)
-            Text(value).font(.subheadline).foregroundStyle(ZK.textPrimary)
+            Text(value).font(ZK.fontSub).foregroundStyle(ZK.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
-            Spacer()
+                .layoutPriority(1)
+            Spacer(minLength: 0)
         }
     }
 }

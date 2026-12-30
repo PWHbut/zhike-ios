@@ -30,10 +30,10 @@ enum ZK {
 
     // MARK: - 尺寸与动效
 
-    static let radiusCard: CGFloat = 16
+    static let radiusCard: CGFloat = 14
     static let radiusSmall: CGFloat = 10
-    static let spacing: CGFloat = 12
-    static let pagePadding: CGFloat = 16
+    static let spacing: CGFloat = 10
+    static let pagePadding: CGFloat = 13
 
     /// 全 App 共用 iOS 原生弹簧：切页、药丸、展开与分段切换统一手感。
     static let spring: Animation = .spring(response: 0.35, dampingFraction: 0.8)
@@ -46,6 +46,20 @@ enum ZK {
         if reduceMotion { return nil }
         return bounceEnabled ? spring : smooth
     }
+
+    // MARK: - 字号（对齐安卓正式版：页标题20/卡标题15/正文14/次文12.5/辅助11.5）
+    // relativeTo 保留系统字号缩放，大字号下仍自适应不截断。
+    static let fontPageTitle = Font.system(size: 20, weight: .semibold, relativeTo: .title2)
+    static let fontCardTitle = Font.system(size: 15, weight: .semibold, relativeTo: .headline)
+    static let fontBody = Font.system(size: 14, relativeTo: .body)
+    static let fontBodyBold = Font.system(size: 14, weight: .semibold, relativeTo: .body)
+    static let fontSub = Font.system(size: 12.5, relativeTo: .subheadline)
+    static let fontSubBold = Font.system(size: 12.5, weight: .semibold, relativeTo: .subheadline)
+    static let fontCaption = Font.system(size: 11.5, relativeTo: .caption)
+    static let fontCaptionBold = Font.system(size: 11.5, weight: .semibold, relativeTo: .caption)
+    static let fontMicro = Font.system(size: 10.5, relativeTo: .caption2)
+    static let fontMicroBold = Font.system(size: 10.5, weight: .semibold, relativeTo: .caption2)
+    static let fontKPI = Font.system(size: 21, weight: .bold, relativeTo: .title2)
 
     // MARK: - 课程配色（前 12 色精选色板，超出黄金角无限生成，同课同色、不同课不同色）
 

@@ -237,13 +237,17 @@ struct ContentView: View {
 
     /// compact（iPhone / iPad 窄分屏）：保持原有顶栏 + 悬浮胶囊底栏。
     private var compactView: some View {
+        // 边到边：背景与顶/底栏玻璃铺满全屏（含状态栏与 Home 指示区），
+        // 内容严格在安全区内排版；底栏走布局占位（非悬浮覆盖），
+        // 滚动内容永不钻到底栏下重叠错位。
         VStack(spacing: 0) {
             topBar
             page
+            bottomBar
+                .padding(.top, 6)
+                .background(ZK.background.opacity(0.001))
         }
         .background(ZK.background.ignoresSafeArea())
-        // 底栏走 safeAreaInset 占位，内容区自动避让，不再靠各页底部 padding 硬凑。
-        .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar }
     }
 
     /// 切页/药丸动画：减弱动态效果时无动画；弹动开用弹簧，关用平滑过渡。
@@ -292,7 +296,7 @@ struct ContentView: View {
                     if let updated = visibleUpdatedAt {
                         ToolbarItem(placement: .navigationBarLeading) {
                             Text("更新于 \(ZKFormat.time(updated))")
-                                .font(.caption).foregroundStyle(.secondary)
+                                .font(ZK.fontCaption).foregroundStyle(.secondary)
                         }
                     }
                     ToolbarItemGroup(placement: .primaryAction) {
@@ -344,12 +348,12 @@ struct ContentView: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(topBarTitle(now: context.date))
-                        .font(.title2.bold())
+                        .font(ZK.fontPageTitle)
                         .foregroundStyle(ZK.textPrimary)
                         .lineLimit(1).minimumScaleFactor(0.8)
                     if let subtitle = topBarSubtitle(now: context.date) {
                         Text(subtitle)
-                            .font(.caption).foregroundStyle(ZK.textSecondary)
+                            .font(ZK.fontCaption).foregroundStyle(ZK.textSecondary)
                             .lineLimit(1).minimumScaleFactor(0.8)
                     }
                 }
@@ -357,9 +361,14 @@ struct ContentView: View {
                 refreshButton
                 notificationButton
             }
-            .padding(.horizontal).padding(.vertical, 8)
+            .padding(.horizontal, 16).padding(.vertical, 6)
         }
         .zhikeGlass(in: Rectangle())
+        // 边到边：顶栏玻璃材质向上延伸铺满状态栏区，标题仍在安全区内。
+        .background {
+            Rectangle().fill(.ultraThinMaterial)
+                .ignoresSafeArea(edges: .top)
+        }
     }
 
     private func topBarTitle(now: Date) -> String {
@@ -392,7 +401,7 @@ struct ContentView: View {
                     Image(systemName: state.isLoggedIn ? "arrow.clockwise" : "person.crop.circle")
                 }
             }
-            .frame(width: 44, height: 44)
+            .frame(width: 40, height: 40)
             .zhikeGlass(in: Circle())
         }
         .disabled(state.isLoading)
@@ -406,14 +415,14 @@ struct ContentView: View {
             Task { await refreshNotificationStatus() }
         } label: {
             Image(systemName: notificationIcon)
-                .frame(width: 44, height: 44)
+                .frame(width: 40, height: 40)
                 .zhikeGlass(in: Circle())
                 .overlay(alignment: .topTrailing) {
                     // 角标口径：未读通知数 + 近7天考试数红色数字角标；
                     // 无角标但提醒开着且权限被拒，显示红点示警。
                     if bellBadgeCount > 0 {
                         Text(bellBadgeCount > 9 ? "9+" : "\(bellBadgeCount)")
-                            .font(.caption2.bold()).foregroundStyle(.white)
+                            .font(ZK.fontMicroBold).foregroundStyle(.white)
                             .padding(.horizontal, 5).padding(.vertical, 1)
                             .background(ZK.danger, in: Capsule())
                             .offset(x: -2, y: 2)
@@ -488,9 +497,9 @@ struct ContentView: View {
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("上课提醒\(state.classReminder ? "已开启" : "已关闭") · 提前\(state.reminderMinutes)分钟")
-                            .font(.caption).foregroundStyle(ZK.textSecondary)
+                            .font(ZK.fontCaption).foregroundStyle(ZK.textSecondary)
                         Text("通知权限：\(notificationStatusText) · 近7天考试 \(nearExamCount) 场")
-                            .font(.caption).foregroundStyle(ZK.textSecondary)
+                            .font(ZK.fontCaption).foregroundStyle(ZK.textSecondary)
                     }
                     Spacer()
                     if notificationStatus == .denied {
@@ -498,19 +507,19 @@ struct ContentView: View {
                             if let url = URL(string: UIApplication.openSettingsURLString) {
                                 UIApplication.shared.open(url)
                             }
-                        }.font(.caption.bold())
+                        }.font(ZK.fontCaptionBold)
                     } else if notificationStatus == .notDetermined {
                         Button("申请权限") {
                             Task {
                                 _ = await NotificationManager.requestAuthorization()
                                 await refreshNotificationStatus()
                             }
-                        }.font(.caption.bold())
+                        }.font(ZK.fontCaptionBold)
                     }
                     Button("提醒设置") {
                         showNotifications = false
                         tab = .more
-                    }.font(.caption.bold())
+                    }.font(ZK.fontCaptionBold)
                 }
                 .padding(.horizontal).padding(.vertical, 10)
                 .background(.ultraThinMaterial)
@@ -554,12 +563,12 @@ struct ContentView: View {
             ForEach(tabs, id: \.self) { item in
                 let selected = item.rawValue == previewIndex
                 VStack(spacing: 2) {
-                    Image(systemName: item.icon(selected: selected)).font(.body)
-                    Text(item.title).font(.caption2)
+                    Image(systemName: item.icon(selected: selected)).font(.system(size: 20))
+                    Text(item.title).font(.system(size: 11.5))
                         .lineLimit(1).minimumScaleFactor(0.8)
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 7)
+                .padding(.vertical, 6)
                 .foregroundStyle(selected ? ZK.primary : ZK.textSecondary)
                 .contentShape(Capsule())
                 .onTapGesture { selectTab(item) }
@@ -587,8 +596,8 @@ struct ContentView: View {
         .padding(6)
         .zhikeGlass(in: Capsule(), forceBlur: state.barStyle == "blur")
         .shadow(color: .black.opacity(0.12), radius: 16, y: 6)
-        .padding(.horizontal, 14)
-        .padding(.bottom, 4)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 6)
         // 横向拖动药丸：拖动中只跟手不切页，松手按落点切页并回弹归位；
         // minimumDistance 与单格点击区分，轻点仍走上面的 onTapGesture。
         .gesture(
