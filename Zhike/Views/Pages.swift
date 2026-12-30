@@ -1342,6 +1342,7 @@ struct MoreView: View {
         state.exams.filter { $0.date >= Date() }.sorted { $0.date < $1.date }
     }
     private var currentWeek: Int { CourseSchedule.currentWeek() }
+    private var semesterWeeks: Int { CourseSchedule.semesterWeeks(courses: state.mergedCourses) }
 
     var body: some View {
         ScrollView {
@@ -1681,14 +1682,14 @@ struct MoreView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("学期进度").font(.body).foregroundStyle(ZK.textPrimary)
                         Text(currentWeek > 0
-                             ? "当前第 \(currentWeek) 周 · 共 24 周（按开学第一周周一推算）"
-                             : "当前教学周未知 · 共 24 周（按开学第一周周一推算）")
+                             ? "当前第 \(currentWeek) 周 · 共 \(semesterWeeks) 周（按开学第一周周一推算）"
+                             : "当前教学周未知 · 共 \(semesterWeeks) 周（按开学第一周周一推算）")
                             .font(.caption).foregroundStyle(ZK.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer()
                     if currentWeek > 0 {
-                        Text("\(Int((Double(min(currentWeek, 24)) / 24 * 100).rounded()))%")
+                        Text("\(Int((Double(min(currentWeek, semesterWeeks)) / Double(semesterWeeks) * 100).rounded()))%")
                             .font(.subheadline.bold()).foregroundStyle(ZK.primary)
                             .monospacedDigit()
                     }

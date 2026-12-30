@@ -21,6 +21,11 @@
      二元运算符两侧空格不对称（x!= y、x?? y、a &&!b、jar ==.qr、
      x *.pi、三元 cond? a : b）——Swift 按空格判定前/后缀运算符，
      不对称即语法错。2026-12-30 ChaoxingService 整文件吞空格 CI 失败根源
+  9. private 成员跨类型裸用：同文件内 private 属性/函数只在声明它的类型
+     （及同文件 extension/嵌套类型）里可见，在别的类型里裸写同名标识符
+     即 "cannot find 'x' in scope"——2026-12-30 Pages.swift 把
+     OverviewView 的 private semesterWeeks 复制到 MoreView 用、MoreView
+     未声明，Codemagic 编译失败根源。本地变量/参数/全局同名/参数标签放行
 退出码非 0 表示有问题，逐条打印 文件:行号。
 """
 import json
@@ -281,6 +286,129 @@ def check_view_private_stored(code: str, path: Path) -> None:
         i = j
 
 
+
+MEMBER_RE = re.compile(
+    r"^\s*(?:@\w+(?:\([^)]*\))?\s+)*"
+    r"((?:(?:public|private|fileprivate|internal|open|final|static|class|"
+    r"lazy|weak|unowned|override|mutating|nonmutating)\s+)*)"
+    r"(?:var|let|func)\s+([A-Za-z_]\w*)")
+CASE_RE = re.compile(r"^\s*case\s+([A-Za-z_]\w*)")
+
+
+def check_private_member_scope(code: str, path: Path) -> None:
+    """private 成员在同文件其他类型里裸用（cannot find in scope）。
+
+    private 只在声明类型（及同文件 extension/嵌套类型）内可见；别的类型
+    里裸写同名标识符，若不是本地绑定/参数/全局同名/参数标签，必然编译
+    报错。典型根源：把一段 View 代码复制到另一个 struct，忘了把依赖的
+    private 计算属性一并带过去（Pages.swift semesterWeeks）。
+    """
+    lines = code.splitlines()
+    depths, d = [], 0
+    for line in lines:
+        depths.append(d)
+        d += line.count("{") - line.count("}")
+    types = []
+    for i, line in enumerate(lines):
+        m = TYPE_RE.match(line)
+        if not m:
+            continue
+        j = i
+        while j < len(lines) and "{" not in lines[j]:
+            j += 1
+        if j >= len(lines):
+            continue
+        base, k, dd, end = depths[i], j, depths[j], len(lines) - 1
+        while k < len(lines):
+            dd += lines[k].count("{") - lines[k].count("}")
+            if dd <= base:
+                end = k
+                break
+            k += 1
+        types.append({"name": m.group(2), "start": i, "end": end,
+                      "depth": base})
+
+    def chain(i):
+        return [t for t in types if t["start"] <= i <= t["end"]]
+
+    members: dict[str, set[str]] = {}
+    private_members: dict[str, set[str]] = {}
+    member_lines: set[int] = set()
+    member_starts: dict[str, list[int]] = {}
+    for i, line in enumerate(lines):
+        cand = chain(i)
+        if not cand:
+            continue
+        t = max(cand, key=lambda x: x["start"])
+        if depths[i] != t["depth"] + 1:
+            continue
+        m = MEMBER_RE.match(line) or CASE_RE.match(line)
+        if not m:
+            continue
+        mods = m.group(1) if m.re is MEMBER_RE else ""
+        name = m.group(2) if m.re is MEMBER_RE else m.group(1)
+        members.setdefault(name, set()).add(t["name"])
+        member_lines.add(i)
+        member_starts.setdefault(t["name"], []).append(i)
+        if re.search(r"\b(private|fileprivate)\b", mods):
+            private_members.setdefault(name, set()).add(t["name"])
+    globals_: set[str] = {t["name"] for t in types}
+    for i, line in enumerate(lines):
+        if depths[i] == 0:
+            m = MEMBER_RE.match(line)
+            if m:
+                globals_.add(m.group(2))
+
+    for name, owners in private_members.items():
+        if name in globals_:
+            continue
+        for i, line in enumerate(lines):
+            if i in member_lines:
+                continue
+            for m in re.finditer(rf"(?<![\w.]){re.escape(name)}\b", line):
+                # 参数标签 icon: / spacing:（行首或紧跟 ( ,）
+                if re.match(r"\s*:(?!=)", line[m.end():]):
+                    before = line[:m.start()].rstrip()
+                    if not before or before[-1] in "(,}":
+                        continue
+                cand = chain(i)
+                if not cand:
+                    err(path, i + 1,
+                        f"private 成员 {name}（声明于 {'/'.join(sorted(owners))}）"
+                        "在类型外裸用，不在作用域内（cannot find in scope）")
+                    continue
+                t = max(cand, key=lambda x: x["start"])
+                if t["name"] in owners or t["name"] in members.get(name, set()):
+                    continue
+                if any(c["name"] in owners for c in cand):
+                    continue
+                # 本地绑定只在当前成员段内找，避免别的函数同名变量误放行
+                starts = [x for x in member_starts.get(t["name"], [])
+                          if x <= i]
+                seg_start = max(starts) if starts else t["start"]
+                local = False
+                for sl in lines[seg_start:i + 1]:
+                    if re.search(rf"\b(?:let|var|for)\s+{re.escape(name)}\b",
+                                 sl):
+                        local = True
+                    if re.search(rf"\b(?:if|guard|while|case)\s+let\s+"
+                                 rf"{re.escape(name)}\b", sl):
+                        local = True
+                    if re.search(rf"\{{\s*(?:\([^)]*\b{re.escape(name)}\b"
+                                 rf"[^)]*\)|{re.escape(name)})\s+in\b", sl):
+                        local = True
+                # 函数/初始化器参数（可跨行，只看成员段首个 { 之前的头部）
+                header = "\n".join(lines[seg_start:i + 1]).split("{", 1)[0]
+                if re.search(r"\b(?:func|init)\b", header) and re.search(
+                        rf"[(,]\s*(?:_\s+)?{re.escape(name)}\s*:", header):
+                    local = True
+                if local:
+                    continue
+                err(path, i + 1,
+                    f"private 成员 {name} 声明于 {'/'.join(sorted(owners))}，"
+                    f"却在 {t['name']} 里裸用且 {t['name']} 未声明同名成员"
+                    "（cannot find in scope）；须在该类型内补声明或改走共享口径")
+
 # ------------------------------------------------------- 作用域/声明级检查
 TYPE_RE = re.compile(
     r"^\s*(?:(?:public|private|fileprivate|internal|open|final)\s+)*"
@@ -306,6 +434,7 @@ def check_swift(path: Path) -> None:
     check_notification_add(code, path)
     check_operator_spacing(code, path)
     check_view_private_stored(code, path)
+    check_private_member_scope(code, path)
     lines = code.splitlines()
 
     # 被改坏的声明：func 后面不是标识符+'('（如 func defaults.removeObject(...)）
