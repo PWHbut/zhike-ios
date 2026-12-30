@@ -64,7 +64,7 @@ struct CustomCourse: Identifiable, Codable, Hashable {
     var startWeek: Int        // 1...24
     var endWeek: Int          // startWeek...24
     var parity: CustomCourseWeekParity
-    var colorIndex: Int       // 0..<12
+    var colorIndex: Int       // >=0，不限 12：前 12 精选色，超出黄金角生成
     var note: String
 
     init(id: String = CustomCourse.makeID(),
@@ -130,7 +130,7 @@ struct CustomCourse: Identifiable, Codable, Hashable {
     }
 
     /// 归一化副本：去空白、星期/节次/周次钳制到合法范围、起止倒置自动纠正、
-    /// 颜色取模落回 12 色。存入 Store 前一律归一化，脏数据不进持久层。
+    /// 颜色序号只钳下限 0、不限 12。存入 Store 前一律归一化，脏数据不进持久层。
     var normalized: CustomCourse {
         var copy = self
         if copy.id.isEmpty { copy.id = CustomCourse.makeID() }

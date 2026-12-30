@@ -39,7 +39,8 @@ final class CustomCourseTests: XCTestCase {
         XCTAssertEqual(normalized.endPeriod, CustomCourse.maxPeriod)
         XCTAssertEqual(normalized.startWeek, 1)
         XCTAssertEqual(normalized.endWeek, CustomCourse.maxWeek)
-        XCTAssertEqual(normalized.colorIndex, 1)
+        // 颜色序号不限 12：13 保留原值，由黄金角生成色，不再取模撞回 1
+        XCTAssertEqual(normalized.colorIndex, 13)
         // 起止倒置纠正：结束不早于开始
         let inverted = custom(start: 5, end: 3, startWeek: 10, endWeek: 4).normalized
         XCTAssertEqual(inverted.endPeriod, 5)
