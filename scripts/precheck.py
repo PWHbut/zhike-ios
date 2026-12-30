@@ -33,6 +33,14 @@
      ——2026-12-30 MoreExtras 自建 TimelineView 遮蔽 SwiftUI 同名类型、
      ContentView 顶栏编译失败根源。须加前缀改名（DayTimelineView 等）；
      嵌套类型（作用域内）与 extension 系统类型放行
+ 11. Font.system(...) 误带 relativeTo:/fixedSize:：relativeTo 只属于
+     Font.custom(_:size:relativeTo:) 与 @ScaledMetric，Font.system 只有
+     system(size:weight:design:) / system(_:design:weight:) 两种签名，
+     带 relativeTo 即 "extra argument" 编译报错——2026-12-30 Theme.swift
+     字号阶梯（及 Pages.swift 两处 9pt）如此写、Codemagic 编译失败根源。
+     要保留 Dynamic Type 缩放须经 UIFontMetrics.scaledFont 现算
+     （见 Theme.swift scaledFont），或改语义文本样式；
+     Font.custom(..., relativeTo:) 与 URL(string:relativeTo:) 放行
 退出码非 0 表示有问题，逐条打印 文件:行号。
 """
 import json
@@ -460,6 +468,37 @@ def check_system_type_shadow(code: str, path: Path) -> None:
         depth += line.count("{") - line.count("}")
 
 
+FONT_SYSTEM_RE = re.compile(r"(?:\bFont\s*\.\s*system|\.system)\s*\(")
+
+
+def check_font_system_args(code: str, path: Path) -> None:
+    """Font.system(...) 带 relativeTo:/fixedSize: 必编译报错。
+
+    relativeTo 是 Font.custom(_:size:relativeTo:) 与 @ScaledMetric 的参数，
+    Font.system 只有 (size:weight:design:) 与 (_:design:weight:) 签名。
+    跨行调用同样查（括号配平取全参数表）；Font.custom / URL 放行。
+    """
+    for m in FONT_SYSTEM_RE.finditer(code):
+        depth, i = 0, m.end() - 1
+        while i < len(code):
+            if code[i] == "(":
+                depth += 1
+            elif code[i] == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            i += 1
+        inner = code[m.end():i]
+        bad = re.search(r"\b(relativeTo|fixedSize)\s*:", inner)
+        if bad:
+            line = code.count("\n", 0, m.end() + bad.start()) + 1
+            err(path, line,
+                f"Font.system(...) 带 {bad.group(1)}: 参数不存在该签名"
+                "（relativeTo 只属于 Font.custom/@ScaledMetric），编译报错；"
+                "保留 Dynamic Type 缩放改走 UIFontMetrics.scaledFont"
+                "（Theme.swift scaledFont）或语义文本样式")
+
+
 # ------------------------------------------------------- 作用域/声明级检查
 TYPE_RE = re.compile(
     r"^\s*(?:(?:public|private|fileprivate|internal|open|final)\s+)*"
@@ -487,6 +526,7 @@ def check_swift(path: Path) -> None:
     check_view_private_stored(code, path)
     check_private_member_scope(code, path)
     check_system_type_shadow(code, path)
+    check_font_system_args(code, path)
     lines = code.splitlines()
 
     # 被改坏的声明：func 后面不是标识符+'('（如 func defaults.removeObject(...)）

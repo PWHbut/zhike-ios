@@ -48,18 +48,29 @@ enum ZK {
     }
 
     // MARK: - 字号（对齐安卓正式版：页标题20/卡标题15/正文14/次文12.5/辅助11.5）
-    // relativeTo 保留系统字号缩放，大字号下仍自适应不截断。
-    static let fontPageTitle = Font.system(size: 20, weight: .semibold, relativeTo: .title2)
-    static let fontCardTitle = Font.system(size: 15, weight: .semibold, relativeTo: .headline)
-    static let fontBody = Font.system(size: 14, relativeTo: .body)
-    static let fontBodyBold = Font.system(size: 14, weight: .semibold, relativeTo: .body)
-    static let fontSub = Font.system(size: 12.5, relativeTo: .subheadline)
-    static let fontSubBold = Font.system(size: 12.5, weight: .semibold, relativeTo: .subheadline)
-    static let fontCaption = Font.system(size: 11.5, relativeTo: .caption)
-    static let fontCaptionBold = Font.system(size: 11.5, weight: .semibold, relativeTo: .caption)
-    static let fontMicro = Font.system(size: 10.5, relativeTo: .caption2)
-    static let fontMicroBold = Font.system(size: 10.5, weight: .semibold, relativeTo: .caption2)
-    static let fontKPI = Font.system(size: 21, weight: .bold, relativeTo: .title2)
+    // Font.system(size:weight:) 没有 relativeTo 参数（那是 Font.custom 的），
+    // 写了即编译报错；改经 UIFontMetrics 按文本样式缩放，保留系统字号
+    // （Dynamic Type）缩放，大字号下仍自适应不截断。计算属性每次取用
+    // 现算，系统字号变化触发重绘时自动跟随。
+    static var fontPageTitle: Font { scaledFont(size: 20, weight: .semibold, relativeTo: .title2) }
+    static var fontCardTitle: Font { scaledFont(size: 15, weight: .semibold, relativeTo: .headline) }
+    static var fontBody: Font { scaledFont(size: 14, weight: .regular, relativeTo: .body) }
+    static var fontBodyBold: Font { scaledFont(size: 14, weight: .semibold, relativeTo: .body) }
+    static var fontSub: Font { scaledFont(size: 12.5, weight: .regular, relativeTo: .subheadline) }
+    static var fontSubBold: Font { scaledFont(size: 12.5, weight: .semibold, relativeTo: .subheadline) }
+    static var fontCaption: Font { scaledFont(size: 11.5, weight: .regular, relativeTo: .caption1) }
+    static var fontCaptionBold: Font { scaledFont(size: 11.5, weight: .semibold, relativeTo: .caption1) }
+    static var fontMicro: Font { scaledFont(size: 10.5, weight: .regular, relativeTo: .caption2) }
+    static var fontMicroBold: Font { scaledFont(size: 10.5, weight: .semibold, relativeTo: .caption2) }
+    static var fontKPI: Font { scaledFont(size: 21, weight: .bold, relativeTo: .title2) }
+    /// 课表网格地点/教师 9pt（宁小勿切），同样随系统字号缩放。
+    static var fontGridMeta: Font { scaledFont(size: 9, weight: .regular, relativeTo: .caption2) }
+
+    private static func scaledFont(size: CGFloat, weight: UIFont.Weight,
+                                   relativeTo style: UIFont.TextStyle) -> Font {
+        Font(UIFontMetrics(forTextStyle: style)
+            .scaledFont(for: UIFont.systemFont(ofSize: size, weight: weight)))
+    }
 
     // MARK: - 课程配色（前 12 色精选色板，超出黄金角无限生成，同课同色、不同课不同色）
 

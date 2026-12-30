@@ -985,13 +985,13 @@ struct CourseGridCard: View {
             }
             if !course.room.isEmpty {
                 Text(course.room)
-                    .font(.system(size: 9, relativeTo: .caption2))
+                    .font(ZK.fontGridMeta)
                     .foregroundStyle(ZK.textSecondary)
                     .lineLimit(span <= 1 ? 1 : 2).minimumScaleFactor(0.75)
             }
             if span >= 2, !course.teacher.isEmpty {
                 Text(course.teacher)
-                    .font(.system(size: 9, relativeTo: .caption2))
+                    .font(ZK.fontGridMeta)
                     .foregroundStyle(ZK.textSecondary)
                     .lineLimit(1).minimumScaleFactor(0.75)
             }
