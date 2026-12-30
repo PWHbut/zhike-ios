@@ -48,7 +48,7 @@ struct CustomCourse: Identifiable, Codable, Hashable {
     /// 自加课 id 前缀：合并进 [Course] 后靠它区分来源（冲突角标、编辑入口）。
     static let idPrefix = "custom-"
     /// 教学周上限（与 CourseSchedule.currentWeek 的 1...24 口径一致）。
-    static let maxWeek = 24
+    static let maxWeek = 30  // 学期延长自适应上限（与安卓 MAX_TERM_WEEK 一致）
     /// 全天节次上限（学校作息 1...10 节，见 CourseSchedule.periodStartTimes）。
     static let maxPeriod = 10
     /// 课程配色数（与 ZK.coursePalette 的 12 色一致，同课同色）。
@@ -143,8 +143,7 @@ struct CustomCourse: Identifiable, Codable, Hashable {
         copy.endPeriod = min(max(endPeriod, copy.startPeriod), CustomCourse.maxPeriod)
         copy.startWeek = min(max(startWeek, 1), CustomCourse.maxWeek)
         copy.endWeek = min(max(endWeek, copy.startWeek), CustomCourse.maxWeek)
-        copy.colorIndex = CourseSchedule.safeColorIndex(
-            colorIndex, paletteCount: CustomCourse.paletteCount)
+        copy.colorIndex = max(colorIndex, 0)  // 不限 12：超出由黄金角生成色
         return copy
     }
 

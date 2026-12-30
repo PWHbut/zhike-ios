@@ -136,7 +136,7 @@ struct CourseRow: View {
     /// 与其他课同星期节次周次重叠（合并课表冲突口径），显示冲突角标。
     var isConflict: Bool = false
     private var isCustom: Bool { CustomCourse.isCustomID(course.id) }
-    /// 课程 12 色调色板（ZK.courseColor 内部安全取模，负数/越界不崩溃）。
+    /// 课程配色（前 12 精选、超出黄金角生成，不同课不同色）。
     private var color: Color { ZK.courseColor(course.colorIndex) }
     var body: some View {
         HStack(spacing: 12) {
@@ -436,20 +436,21 @@ struct OverviewView: View {
         }
     }
 
+    private var semesterWeeks: Int { CourseSchedule.semesterWeeks(courses: state.mergedCourses) }
     private var semesterProgressCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
                 Text("学期进度").font(.headline).foregroundStyle(ZK.textPrimary)
                 Spacer()
-                Text(currentWeek > 0 ? "第 \(currentWeek) 周 / 共 24 周" : "当前周未知 / 共 24 周")
+                Text(currentWeek > 0 ? "第 \(currentWeek) 周 / 共 \(semesterWeeks) 周" : "当前周未知 / 共 \(semesterWeeks) 周")
                     .font(.subheadline.bold()).foregroundStyle(ZK.primary)
                     .monospacedDigit()
             }
-            ProgressView(value: Double(min(max(currentWeek, 0), 24)), total: 24)
+            ProgressView(value: Double(min(max(currentWeek, 0), semesterWeeks)), total: Double(semesterWeeks))
                 .tint(ZK.primary)
             Text(currentWeek > 0
-                 ? "口径：按开学第一周周一推算当前教学周，学期共 24 周，已过 \(Int((Double(min(currentWeek, 24)) / 24 * 100).rounded()))%"
-                 : "口径：按开学第一周周一推算当前教学周，学期共 24 周；当前不在学期周次范围内")
+                 ? "口径：按开学第一周周一推算当前教学周，学期共 \(semesterWeeks) 周，已过 \(Int((Double(min(currentWeek, semesterWeeks)) / Double(semesterWeeks) * 100).rounded()))%"
+                 : "口径：按开学第一周周一推算当前教学周，学期共 \(semesterWeeks) 周；当前不在学期周次范围内")
                 .font(.caption).foregroundStyle(ZK.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -548,7 +549,7 @@ struct ScheduleView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// 突出本周（默认开）：本周不上的课弱化并标注，不隐藏，避免误以为没课。
     @State private var highlightCurrentWeek = true
-    /// 切周：0 = 跟随当前周；1...24 为用户选定周（左右滑/步进切换，HIG 手势）。
+    /// 切周：0 = 跟随当前周；1...学期总周数（自适应）为用户选定周（左右滑/步进切换，HIG 手势）。
     @State private var selectedWeek = 0
     @State private var courseQuery = ""
     @State private var onlySelectedWeek = false
@@ -571,7 +572,7 @@ struct ScheduleView: View {
     }
     @State private var notificationStatus: UNAuthorizationStatus = .notDetermined
     private func stepWeek(_ delta: Int) {
-        selectedWeek = min(max(displayWeek + delta, 1), 24)
+        selectedWeek = min(max(displayWeek + delta, 1), CourseSchedule.semesterWeeks(courses: state.mergedCourses))
     }
     var body: some View {
         if !state.isLoggedIn {
@@ -1692,7 +1693,7 @@ struct MoreView: View {
                             .monospacedDigit()
                     }
                 }
-                ProgressView(value: Double(min(max(currentWeek, 0), 24)), total: 24)
+                ProgressView(value: Double(min(max(currentWeek, 0), semesterWeeks)), total: Double(semesterWeeks))
                     .tint(ZK.primary)
                     .padding(.leading, 48)
             }

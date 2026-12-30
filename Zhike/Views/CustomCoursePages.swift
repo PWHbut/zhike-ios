@@ -199,8 +199,7 @@ struct CustomCoursesView: View {
         .sheet(isPresented: $showAddEditor) {
             CustomCourseEditorView(mode: .single(existing: nil),
                                    academicCourses: academicCourses, store: store,
-                                   suggestedColorIndex: store.courses.count
-                                       % CustomCourse.paletteCount)
+                                   suggestedColorIndex: store.courses.count)
                 .presentationDetents([.large])
         }
         .sheet(item: $editingCourse) { course in
@@ -658,8 +657,7 @@ struct CanvasScheduleView: View {
         .sheet(item: $editorSelection) { picked in
             CustomCourseEditorView(mode: .canvas(picked),
                                    academicCourses: academicCourses, store: store,
-                                   suggestedColorIndex: store.courses.count
-                                       % CustomCourse.paletteCount) {
+                                   suggestedColorIndex: store.courses.count) {
                 selection = nil
                 dismiss()
             }

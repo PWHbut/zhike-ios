@@ -224,6 +224,28 @@ final class ZhikeTests: XCTestCase {
         XCTAssertEqual(course.safeColorIndex(paletteCount: 8), 6)
     }
 
+    /// 课程配色无限自适应：100 门课序号 0..<100 颜色两两不同，同序号同色。
+    func testCourseColorsNeverCollide() {
+        func rgb(_ index: Int) -> String {
+            let c = UIColor(ZK.courseColor(index))
+                .resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            c.getRed(&r, green: &g, blue: &b, alpha: &a)
+            return String(format: "%.3f,%.3f,%.3f", r, g, b)
+        }
+        let colors = (0..<100).map(rgb)
+        XCTAssertEqual(Set(colors).count, 100)
+        XCTAssertEqual(rgb(37), rgb(37))
+    }
+
+    /// 学期总周数随数据扩展，不封顶 24。
+    func testSemesterWeeksAdaptive() {
+        let long = Course(id: "c", name: "n", teacher: "", room: "", weekday: 1,
+                          startPeriod: 1, endPeriod: 2, weeks: "1-28周", colorIndex: 0)
+        XCTAssertGreaterThanOrEqual(CourseSchedule.semesterWeeks(courses: [long]), 28)
+        XCTAssertGreaterThanOrEqual(CourseSchedule.semesterWeeks(courses: []), 24)
+    }
+
     func testUpcomingStarts() {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .current

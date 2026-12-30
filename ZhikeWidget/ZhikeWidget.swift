@@ -84,7 +84,7 @@ private enum SharedStore {
     }
 }
 
-// MARK: 课程 12 色色板（自备，数值与主 App 一致，同课同色、深浅分开）
+// MARK: 课程配色（前 12 色与主 App 一致，超出黄金角无限生成，同课同色、不同课不同色）
 
 private enum WidgetPalette {
     private static let lightHex: [UInt32] = [
@@ -97,11 +97,20 @@ private enum WidgetPalette {
     ]
 
     static func color(index: Int, scheme: ColorScheme) -> Color {
+        let i = max(index, 0)
         let palette = scheme == .dark ? darkHex : lightHex
-        let hex = palette[CourseSchedule.safeColorIndex(index, paletteCount: palette.count)]
-        return Color(red: Double((hex >> 16) & 0xFF) / 255,
-                     green: Double((hex >> 8) & 0xFF) / 255,
-                     blue: Double(hex & 0xFF) / 255)
+        if i < palette.count {
+            let hex = palette[i]
+            return Color(red: Double((hex >> 16) & 0xFF) / 255,
+                         green: Double((hex >> 8) & 0xFF) / 255,
+                         blue: Double(hex & 0xFF) / 255)
+        }
+        // 与主 App ZK.courseColor 同一黄金角公式，序号不同色相必不同。
+        let hue = (Double(i) * 137.508).truncatingRemainder(dividingBy: 360) / 360
+        let lift = Double((i / palette.count) % 3 - 1) * 0.05
+        return scheme == .dark
+            ? Color(hue: hue, saturation: 0.55, brightness: 0.92 + lift)
+            : Color(hue: hue, saturation: 0.72, brightness: 0.80 + lift)
     }
 }
 

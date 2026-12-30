@@ -47,7 +47,7 @@ enum ZK {
         return bounceEnabled ? spring : smooth
     }
 
-    // MARK: - 课程配色（12 色，同课同色）
+    // MARK: - 课程配色（前 12 色精选色板，超出黄金角无限生成，同课同色、不同课不同色）
 
     static let coursePalette: [Color] = [
         dynamic(light: 0x2F6BFF, dark: 0x5B8DEF), // 蓝
@@ -64,10 +64,19 @@ enum ZK {
         dynamic(light: 0x5B8C5A, dark: 0x7FB07D), // 灰绿
     ]
 
-    /// 安全取色：任意下标（含负数）取模落回 12 色内，绝不越界崩溃。
+    /// 取色：0..<12 用精选色板（自定义选色下标稳定）；>=12 按黄金角
+    /// 137.508° 色相均布无限生成，序号不同色相必不同，课程再多不撞色；
+    /// 负数按 0 处理。明度随轮次微调，进一步拉开相近色相。
     static func courseColor(_ index: Int) -> Color {
-        let count = coursePalette.count
-        return coursePalette[((index % count) + count) % count]
+        let i = max(index, 0)
+        if i < coursePalette.count { return coursePalette[i] }
+        let hue = (Double(i) * 137.508).truncatingRemainder(dividingBy: 360) / 360
+        let lift = Double((i / coursePalette.count) % 3 - 1) * 0.05
+        return Color(UIColor { trait in
+            trait.userInterfaceStyle == .dark
+                ? UIColor(hue: hue, saturation: 0.55, brightness: 0.92 + lift, alpha: 1)
+                : UIColor(hue: hue, saturation: 0.72, brightness: 0.80 + lift, alpha: 1)
+        })
     }
 
     /// 0xRRGGBB 动态色：按当前界面风格解析，深浅切换即时跟随。

@@ -122,7 +122,12 @@ enum CourseSchedule {
 
     static func periodEnd(period: Int) -> PeriodTime? { periodEndTimes[period] }
 
-    /// 当前教学周（1...24）；无开学日数据或未开学返回 0。
+    /// 学期总周数自适应：至少 24，课程周次或当前周超出则跟随数据扩展，不写死。
+    static func semesterWeeks(courses: [Course]) -> Int {
+        max(24, currentWeek(), courses.flatMap { parseWeeks($0.weeks) }.max() ?? 0)
+    }
+
+    /// 当前教学周；无开学日数据或未开学返回 0（不封顶 24，学期延长跟随）。
     static func currentWeek(on date: Date = Date(), calendar: Calendar = .current) -> Int {
         let starts = termFirstMonday.values.compactMap {
             calendar.date(from: DateComponents(year: $0.0, month: $0.1, day: $0.2))
@@ -132,7 +137,7 @@ enum CourseSchedule {
         let delta = calendar.dateComponents([.day], from: calendar.startOfDay(for: first),
                                             to: calendar.startOfDay(for: date)).day ?? -1
         guard delta >= 0 else { return 0 }
-        return min(max(delta / 7 + 1, 1), 24)
+        return max(delta / 7 + 1, 1)
     }
 
     /// 周次串解析："1-16周"、"5,7,10-18周" -> 周集合；
@@ -151,7 +156,7 @@ enum CourseSchedule {
             if cleaned.contains("-") {
                 let ab = cleaned.split(separator: "-")
                     .compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
-                if ab.count == 2, ab[0] <= ab[1], ab[1] - ab[0] < 40 {
+                if ab.count == 2, ab[0] <= ab[1], ab[1] - ab[0] < 60 {
                     segment.formUnion(ab[0]...ab[1])
                 }
             } else if let n = Int(cleaned) {
