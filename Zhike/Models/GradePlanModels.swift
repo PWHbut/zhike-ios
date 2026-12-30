@@ -181,7 +181,7 @@ enum StudyTreeBuilder {
         var nodes: [StudyTreeNode] = []
 
         if planCourses.isEmpty {
-            reasons.append("尚未接入教务培养方案修读树：只含已出成绩与本学期在修课程，未修计划课程不在内")
+            reasons.append("未取到教务培养方案修读树：只含已出成绩与本学期在修课程，未修计划课程不在内")
             nodes = derivedNodes(gradesByName: gradesByName, currentNames: currentNames)
         } else {
             nodes = planCourses.map { plan in

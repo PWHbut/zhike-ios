@@ -18,6 +18,13 @@ protocol AcademicService {
     func fetchProfile() async throws -> [ProfileField]
     /// 四六级/等级考试行（标题-内容对）。
     func fetchCET() async throws -> [ProfileField]
+    /// 培养方案修读树解析（分类/要求学分/课程节点全集，只读）。
+    /// 解析不出计划树时抛错，上层保留本地派生并标注，不编造。
+    func fetchTrainingPlan() async throws -> TrainingPlanSnapshot
+    /// 选课可选课程池（只读：不代选、不提交、不改任何选课状态）。
+    /// 接口未开放/连不上时回 available=false 的快照并注明原因，
+    /// 上层改走本地推导并如实标注；会话失效抛 loginFailed。
+    func fetchCoursePool() async throws -> CoursePoolSnapshot
 }
 
 extension AcademicService {
@@ -30,6 +37,13 @@ extension AcademicService {
     }
     func fetchProfile() async throws -> [ProfileField] { [] }
     func fetchCET() async throws -> [ProfileField] { [] }
+    func fetchTrainingPlan() async throws -> TrainingPlanSnapshot {
+        throw AcademicError.network("培养方案接口暂不可用，已保留本地派生")
+    }
+    func fetchCoursePool() async throws -> CoursePoolSnapshot {
+        CoursePoolSnapshot(available: false, reason: "not_open",
+                           source: "教务选课接口")
+    }
 }
 
 /// 演示数据：仅单元测试/预览/模拟器截图用，正式运行走 LiveAcademicService。
@@ -89,5 +103,35 @@ struct MockAcademicService: AcademicService {
         [ProfileField(label: "姓名", value: "演示学生"),
          ProfileField(label: "学号", value: "0000000000", sensitive: true),
          ProfileField(label: "学院", value: "演示学院")]
+    }
+    func fetchTrainingPlan() async throws -> TrainingPlanSnapshot {
+        TrainingPlanSnapshot(
+            planCourses: [
+                PlanCourseInput(id: "plan-demo1", name: "高等数学",
+                                category: "学科基础课（必修）", credit: 5, score: 88),
+                PlanCourseInput(id: "plan-demo2", name: "大学物理",
+                                category: "学科基础课（必修）", credit: 4),
+                PlanCourseInput(id: "plan-demo3", name: "音乐欣赏",
+                                category: "通识教育课（选修）", credit: 1)
+            ],
+            requirements: [
+                CategoryRequirement(category: "学科基础课（必修）", requiredCredit: 9),
+                CategoryRequirement(category: "通识教育课（选修）", requiredCredit: 2)
+            ],
+            source: "演示培养方案（截图/测试数据）",
+            fetchedAt: Date())
+    }
+    func fetchCoursePool() async throws -> CoursePoolSnapshot {
+        CoursePoolSnapshot(
+            available: true,
+            courses: [
+                SelectionCourse(id: "pool-demo1", code: "DEMO01", name: "音乐欣赏",
+                                teacher: "示例教师", credit: 1,
+                                timeText: "周五第9-10节", room: "演示教室",
+                                type: "公共选修", capacity: 120, remaining: 30,
+                                selected: false)
+            ],
+            source: "演示选课池（截图/测试数据）",
+            fetchedAt: Date())
     }
 }

@@ -432,10 +432,14 @@ struct GlobalSearchView: View {
         switch dest {
         case "customcourses", "canvas": return state.customCourseEnabled
         case "sandbox", "studytree": return state.gradePlanEnabled
+        case "courseselection": return state.courseSelectionEnabled
         case "weather": return state.weatherEnabled
         case "electricity": return state.electricityEnabled
         case "chaoxing": return state.chaoxingEnabled
         case "notices": return state.noticesEnabled
+        case "timeline": return state.timelineEnabled
+        case "remindercenter": return state.reminderCenterEnabled
+        case "lexiaotong", "lexiaotongpay": return state.lexiaotongEnabled
         default: return true
         }
     }
@@ -928,8 +932,9 @@ struct SemesterReportView: View {
 
 // MARK: - 天气
 
-/// 当前 / 逐小时横滚 / 近 7 日 / 多模型合成（§8.2：ECMWF/CMA/GFS/ICON
-/// 等权中位数+区间+一致性，只合成温度，当前值为主源）。
+/// 当前 / 逐小时横滚 / 近 7 日 / 天气详情（空气质量/分钟降水/日出日落/
+/// 风力/生活指数，见 WeatherExtras.swift）/ 多模型合成（§8.2：
+/// ECMWF/CMA/GFS/ICON 等权中位数+区间+一致性，只合成温度，当前值为主源）。
 /// 开关落盘键与 WeatherMultiModel.defaultsKey 一致，默认开，切换即刷新；
 /// 单模型缺失/全失败/开关关均如实标注降级，不冒充已合成。
 struct WeatherView: View {
@@ -1004,6 +1009,10 @@ struct WeatherView: View {
                         }
                     }
                 }
+
+                // 天气详情：空气质量/分钟降水/日出日落/风力/生活指数
+                // （WeatherExtras.swift，含开关与逐项降级标注）。
+                WeatherExtrasSections(snapshot: snapshot, onRefresh: onRefresh)
             } else {
                 Section {
                     FPEmptyCard(
@@ -1457,6 +1466,9 @@ struct LexiaotongView: View {
     let onOpenWeChatScan: () -> Void
     let onOpenAlipayScan: () -> Void
     let onOpenOfficialApp: () -> Void
+    /// 从「乐校通付款码」入口进入时付款码分区置顶并改标题，
+    /// 普通乐校通入口付款码分区在扫码分区之后。
+    var focusPayment: Bool = false
 
     var body: some View {
         List {
@@ -1469,6 +1481,13 @@ struct LexiaotongView: View {
                 .listRowInsets(EdgeInsets())
             }
 
+            if focusPayment {
+                LexiaotongPaymentSection(
+                    onOpenWeChatScan: onOpenWeChatScan,
+                    onOpenAlipayScan: onOpenAlipayScan,
+                    onOpenOfficialApp: onOpenOfficialApp)
+            }
+
             Section("扫码使用") {
                 Button(action: onOpenWeChatScan) {
                     Label("微信扫一扫", systemImage: "qrcode.viewfinder")
@@ -1479,6 +1498,13 @@ struct LexiaotongView: View {
                 Button(action: onOpenOfficialApp) {
                     Label("打开乐校通官方 App", systemImage: "arrow.up.forward.app.fill")
                 }
+            }
+
+            if !focusPayment {
+                LexiaotongPaymentSection(
+                    onOpenWeChatScan: onOpenWeChatScan,
+                    onOpenAlipayScan: onOpenAlipayScan,
+                    onOpenOfficialApp: onOpenOfficialApp)
             }
 
             Section("使用步骤") {
@@ -1500,7 +1526,7 @@ struct LexiaotongView: View {
             }
         }
         .fpListStyle()
-        .navigationTitle("乐校通")
+        .navigationTitle(focusPayment ? "乐校通付款码" : "乐校通")
         .navigationBarTitleDisplayMode(.inline)
     }
 

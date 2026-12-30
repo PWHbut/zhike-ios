@@ -178,6 +178,12 @@ struct GradeSandboxView: View {
 
     private var store: SandboxScenarioStore { SandboxScenarioStore() }
 
+    /// 计划课程：显式注入优先，否则用 AppState 的教务培养方案快照；
+    /// 快照未取到时为空，候选只含在修/未通过并如实标注。
+    private var effectivePlanCourses: [PlanCourseInput] {
+        planCourses.isEmpty ? (state.trainingPlan?.planCourses ?? []) : planCourses
+    }
+
     private var result: SandboxResult {
         GradeSandboxMath.evaluate(grades: state.grades, courses: courses)
     }
@@ -213,6 +219,11 @@ struct GradeSandboxView: View {
         }
         .onChange(of: state.grades) { _, _ in seedIfNeeded() }
         .onChange(of: state.courses) { _, _ in seedIfNeeded() }
+        .task { await state.refreshTrainingPlan() }
+        .onChange(of: state.trainingPlan?.planCourses.count ?? 0) { _, _ in
+            // 培养方案到达后，未手动改过假设列表时补入未修计划课程。
+            if !userModified { seed(force: false) }
+        }
     }
 
     // MARK: 结果
@@ -528,7 +539,8 @@ struct GradeSandboxView: View {
 
     private func seed(force: Bool) {
         let candidates = GradeSandboxMath.candidates(
-            grades: state.grades, courses: state.courses, planCourses: planCourses)
+            grades: state.grades, courses: state.courses,
+            planCourses: effectivePlanCourses)
         if force || !candidates.isEmpty || courses.isEmpty {
             courses = candidates
         }
@@ -604,10 +616,20 @@ struct StudyTreeView: View {
     @State private var expandedCategories: Set<String> = []
     @State private var seenCategories: Set<String> = []
 
+    /// 计划课程/要求：显式注入优先，否则用 AppState 的教务培养方案
+    /// 快照；快照未取到时为空，修读树走本地派生并 partial 标注。
+    private var effectivePlanCourses: [PlanCourseInput] {
+        planCourses.isEmpty ? (state.trainingPlan?.planCourses ?? []) : planCourses
+    }
+
+    private var effectiveRequirements: [CategoryRequirement] {
+        requirements.isEmpty ? (state.trainingPlan?.requirements ?? []) : requirements
+    }
+
     private var tree: StudyTree {
         StudyTreeBuilder.build(grades: state.grades, courses: state.courses,
-                               planCourses: planCourses,
-                               requirements: requirements)
+                               planCourses: effectivePlanCourses,
+                               requirements: effectiveRequirements)
     }
 
     var body: some View {
@@ -620,6 +642,7 @@ struct StudyTreeView: View {
                 }
             }
 
+            sourceSection
             summarySection(tree)
             if tree.partial {
                 partialSection(tree)
@@ -643,6 +666,50 @@ struct StudyTreeView: View {
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { seedExpansion(tree) }
         .onChange(of: tree.categories.map(\.name)) { _, _ in seedExpansion(tree) }
+        .task { await state.refreshTrainingPlan() }
+        .refreshable { await state.refreshTrainingPlan(force: true) }
+    }
+
+    /// 数据来源如实标注：教务培养方案快照（含更新时间）或本地派生；
+    /// 同步失败原因一并展示，不把本地派生伪装成培养方案全集。
+    private var sourceSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 6) {
+                if let plan = state.trainingPlan, !plan.planCourses.isEmpty {
+                    Label("数据来源：\(plan.source.isEmpty ? "教务培养方案" : plan.source)",
+                          systemImage: "checkmark.seal.fill")
+                        .font(.subheadline.bold())
+                        .foregroundStyle(ZK.success)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("计划课程 \(plan.planCourses.count) 门"
+                         + (plan.fetchedAt.map {
+                             " · 更新于 \(ZKFormat.dateTime($0))"
+                         } ?? ""))
+                        .font(.caption)
+                        .foregroundStyle(ZK.textSecondary)
+                } else {
+                    Label("数据来源：本地派生（成绩 + 本学期课表）",
+                          systemImage: "info.circle.fill")
+                        .font(.subheadline.bold())
+                        .foregroundStyle(ZK.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("尚未取到教务培养方案修读树，未修计划与分类要求未知，下拉可重新同步。")
+                        .font(.caption)
+                        .foregroundStyle(ZK.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let message = state.trainingPlanMessage {
+                    Text(message)
+                        .font(.caption)
+                        .foregroundStyle(ZK.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .zkCard()
+            .gpCardRow()
+        }
     }
 
     private func summarySection(_ tree: StudyTree) -> some View {
@@ -670,8 +737,8 @@ struct StudyTreeView: View {
                           tint: (tree.gapCredit ?? 0) > 0 ? ZK.warning : ZK.success)
                 GPKPICard(title: "在修 / 未通过",
                           value: "\(tree.currentCount) 门 / \(tree.failedCount) 门",
-                          subtitle: planCourses.isEmpty
-                              ? "未修计划未知（未接入培养方案）"
+                          subtitle: effectivePlanCourses.isEmpty
+                              ? "未修计划未知（未取到培养方案）"
                               : "未修 \(tree.futureCount) 门",
                           icon: "book.fill",
                           tint: tree.failedCount > 0 ? ZK.danger : ZK.primary)

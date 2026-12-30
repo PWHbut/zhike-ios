@@ -126,7 +126,14 @@ final class AppState: ObservableObject {
     }
     /// 作业截止提醒开关（默认开；忽略的作业不提醒，逾期超14天不排）。
     @Published var homeworkReminder: Bool = true {
-        didSet { defaults.set(homeworkReminder, forKey: Keys.homeworkReminder) }
+        didSet {
+            defaults.set(homeworkReminder, forKey: Keys.homeworkReminder)
+            // 开关改动即重排：关时清掉已排作业提醒，开时按当前作业补排，
+            // 不留「开关关了提醒还响」的假关闭。
+            if oldValue != homeworkReminder, screenshotPage == nil {
+                Task { [weak self] in await self?.rescheduleHomeworkReminders() }
+            }
+        }
     }
     /// 新成绩/教务变动本地通知开关（默认开；未授权不排不假装）。
     @Published var changeReminder: Bool = true {
@@ -145,6 +152,53 @@ final class AppState: ObservableObject {
     /// 本地情景数据保留不删。
     @Published var gradePlanEnabled: Bool = true {
         didSet { defaults.set(gradePlanEnabled, forKey: Keys.gradePlanEnabled) }
+    }
+    /// 选课只读页开关（默认开）：关则更多/搜索入口隐藏、不查课程池，
+    /// 本地已选/候选推导数据保留；本页永不代选不提交。
+    @Published var courseSelectionEnabled: Bool = true {
+        didSet { defaults.set(courseSelectionEnabled, forKey: Keys.courseSelectionEnabled) }
+    }
+
+    /// 教务培养方案解析快照（分类/要求/课程全集）；nil 时修读树与沙盘
+    /// 走本地派生并标注。失败保留上次快照，不被空结果覆盖。
+    @Published var trainingPlan: TrainingPlanSnapshot?
+    /// 培养方案同步提示（失败原因/保留口径），修读树页如实展示。
+    @Published var trainingPlanMessage: String?
+    /// 选课只读课程池快照；available=false 时选课页走本地推导并标注。
+    @Published var coursePool: CoursePoolSnapshot?
+    @Published var coursePoolMessage: String?
+    private var lastTrainingPlanFetch: Date?
+    private var lastCoursePoolFetch: Date?
+    /// 冷启动读到的培养方案缓存先扣住不发布（同 S2），登录学号一致才恢复。
+    private var pendingTrainingPlan: TrainingPlanSnapshot?
+    /// 时间轴入口开关（默认开）：关则更多页与全局搜索隐藏时间轴入口，
+    /// 本地课程/考试/作业数据不受影响。
+    @Published var timelineEnabled: Bool = true {
+        didSet { defaults.set(timelineEnabled, forKey: Keys.timelineEnabled) }
+    }
+    /// 提醒中心入口开关（默认开）：关只隐藏更多页/搜索入口，
+    /// 已排提醒与各提醒开关照常生效，不假装关闭提醒本身。
+    @Published var reminderCenterEnabled: Bool = true {
+        didSet { defaults.set(reminderCenterEnabled, forKey: Keys.reminderCenterEnabled) }
+    }
+    /// 设置搜索开关（默认开）：关则设置页不挂搜索栏、不过滤不高亮。
+    @Published var settingsSearchEnabled: Bool = true {
+        didSet { defaults.set(settingsSearchEnabled, forKey: Keys.settingsSearchEnabled) }
+    }
+    /// 乐校通入口开关（默认开）：关则校园服务隐藏乐校通与付款码入口；
+    /// 本就不保存账号/余额，关闭不涉及数据删除。
+    @Published var lexiaotongEnabled: Bool = true {
+        didSet { defaults.set(lexiaotongEnabled, forKey: Keys.lexiaotongEnabled) }
+    }
+    /// 考试提醒开关（默认开）：关则清掉已排考试提醒且不再排，
+    /// 提前天数设置保留，重新开启按当前提前量重排。
+    @Published var examReminderEnabled: Bool = true {
+        didSet {
+            defaults.set(examReminderEnabled, forKey: Keys.examReminderEnabled)
+            if oldValue != examReminderEnabled, isLoggedIn, screenshotPage == nil {
+                Task { [weak self] in await self?.rescheduleExamReminders() }
+            }
+        }
     }
 
     /// 自加课本地存储（与教务缓存分开存，退出登录/教务刷新不清）。
@@ -204,6 +258,13 @@ final class AppState: ObservableObject {
         static let changeReminder = "zk.changeReminder"
         static let customCourseEnabled = "zk.customCourseEnabled"
         static let gradePlanEnabled = "zk.gradePlanEnabled"
+        static let courseSelectionEnabled = "zk.courseSelectionEnabled"
+        static let trainingPlan = "zk.trainingPlan.v1"
+        static let timelineEnabled = "zk.timelineEnabled"
+        static let reminderCenterEnabled = "zk.reminderCenterEnabled"
+        static let settingsSearchEnabled = "zk.settingsSearchEnabled"
+        static let lexiaotongEnabled = "zk.lexiaotongEnabled"
+        static let examReminderEnabled = "zk.examReminderEnabled"
         static let notices = "zk.notices.v1"
         static let chaoxingItems = "zk.chaoxingItems.v1"
         static let weatherCache = "zk.weather.v1"
@@ -262,6 +323,10 @@ final class AppState: ObservableObject {
             chaoxingEnabled = true; noticesEnabled = true
             homeworkReminder = true; changeReminder = true
             customCourseEnabled = true; gradePlanEnabled = true
+            timelineEnabled = true; reminderCenterEnabled = true
+            settingsSearchEnabled = true; lexiaotongEnabled = true
+            examReminderEnabled = true
+            courseSelectionEnabled = true
             pendingCache = nil
             username = screenshotPage == .login ? "" : "演示账号"
             observeCustomCourses()
@@ -295,6 +360,14 @@ final class AppState: ObservableObject {
         changeReminder = defaults.object(forKey: Keys.changeReminder) as? Bool ?? true
         customCourseEnabled = defaults.object(forKey: Keys.customCourseEnabled) as? Bool ?? true
         gradePlanEnabled = defaults.object(forKey: Keys.gradePlanEnabled) as? Bool ?? true
+        courseSelectionEnabled = defaults.object(forKey: Keys.courseSelectionEnabled) as? Bool ?? true
+        pendingTrainingPlan = Self.decode(TrainingPlanSnapshot.self,
+                                          defaults: defaults, key: Keys.trainingPlan)
+        timelineEnabled = defaults.object(forKey: Keys.timelineEnabled) as? Bool ?? true
+        reminderCenterEnabled = defaults.object(forKey: Keys.reminderCenterEnabled) as? Bool ?? true
+        settingsSearchEnabled = defaults.object(forKey: Keys.settingsSearchEnabled) as? Bool ?? true
+        lexiaotongEnabled = defaults.object(forKey: Keys.lexiaotongEnabled) as? Bool ?? true
+        examReminderEnabled = defaults.object(forKey: Keys.examReminderEnabled) as? Bool ?? true
         // 通知/学习通/天气本地缓存先扣住不发布（同 S2：未登录不渲染），
         // 登录成功后在 refreshNotices 等入口恢复；此处仅解码校验不赋值。
         _ = Self.decode([AcademicNotice].self, defaults: defaults, key: Keys.notices)
@@ -355,6 +428,8 @@ final class AppState: ObservableObject {
         grades = (try? await service.fetchGrades()) ?? []
         exams = (try? await service.fetchExams()) ?? []
         freeRooms = (try? await service.fetchFreeRooms()) ?? []
+        trainingPlan = try? await service.fetchTrainingPlan()
+        coursePool = try? await service.fetchCoursePool()
         username = "演示账号"
         hasSavedCredentials = false
         updatedAt = Date()
@@ -446,9 +521,14 @@ final class AppState: ObservableObject {
         showLoginPrompt = false
         courses = []; grades = []; exams = []; freeRooms = []
         notices = []; profileFields = []; cetFields = []
+        trainingPlan = nil; trainingPlanMessage = nil
+        coursePool = nil; coursePoolMessage = nil
+        lastTrainingPlanFetch = nil; lastCoursePoolFetch = nil
         pendingCache = nil
+        pendingTrainingPlan = nil
         defaults.removeObject(forKey: Keys.cache)
         defaults.removeObject(forKey: Keys.notices)
+        defaults.removeObject(forKey: Keys.trainingPlan)
         // 凭据保留：以 Keychain 实际内容为准回填预填学号与入口可见性。
         if let saved = KeychainStore.load(service: keychainService) {
             username = saved.username
@@ -570,6 +650,8 @@ final class AppState: ObservableObject {
             pendingCache = Cache(courses: courses, grades: grades, exams: exams,
                                  freeRooms: freeRooms, updatedAt: updatedAt,
                                  username: username.isEmpty ? nil : username)
+            pendingTrainingPlan = trainingPlan
+            trainingPlan = nil; coursePool = nil
             courses = []; grades = []; exams = []; freeRooms = []
             updatedAt = nil
             isLoggedIn = false
@@ -674,6 +756,11 @@ final class AppState: ObservableObject {
     /// 登录成功后才把扣住的缓存恢复进已发布数组（S2），且仅当学号与缓存
     /// 归属一致；恢复后随即 refresh 全量覆盖，刷新失败时作已登录兜底。
     private func restorePendingCache(for name: String) {
+        // 培养方案缓存同口径：学号一致才恢复，不一致丢弃防串号。
+        if let plan = pendingTrainingPlan, plan.username == name {
+            trainingPlan = plan
+        }
+        pendingTrainingPlan = nil
         guard let cache = pendingCache, cache.username == name else {
             pendingCache = nil
             return
@@ -759,9 +846,10 @@ final class AppState: ObservableObject {
         if !staleIDs.isEmpty {
             center.removePendingNotificationRequests(withIdentifiers: staleIDs)
         }
-        guard isLoggedIn else { return }
+        guard isLoggedIn, examReminderEnabled else { return }
         let status = await NotificationManager.authorizationStatus()
-        guard isLoggedIn, NotificationManager.isAuthorized(status) else { return }
+        guard isLoggedIn, examReminderEnabled,
+              NotificationManager.isAuthorized(status) else { return }
         let now = Date()
         let lead = TimeInterval(examReminderDays) * 24 * 60 * 60
         let upcoming = exams.filter { $0.date > now }
@@ -907,6 +995,85 @@ final class AppState: ObservableObject {
         guard isLoggedIn else { return }
         profileFields = (try? await service.fetchProfile()) ?? profileFields
         cetFields = (try? await service.fetchCET()) ?? cetFields
+    }
+
+    /// 培养方案同步（修读树/沙盘页进入时调用，10 分钟节流同安卓 TTL）：
+    /// 成功写入单数据层并落本地缓存（带学号归属）；失败/空结果保留
+    /// 上次快照，无快照时页面走本地派生，原因写 trainingPlanMessage
+    /// 如实标注，不把失败伪装成已接入。
+    func refreshTrainingPlan(force: Bool = false) async {
+        guard gradePlanEnabled else { return }
+        if screenshotPage != nil {
+            if trainingPlan == nil {
+                trainingPlan = try? await service.fetchTrainingPlan()
+            }
+            return
+        }
+        guard isLoggedIn else { return }
+        if !force, let last = lastTrainingPlanFetch,
+           Date().timeIntervalSince(last) < 600 {
+            return
+        }
+        lastTrainingPlanFetch = Date()
+        do {
+            var snapshot = try await service.fetchTrainingPlan()
+            guard isLoggedIn else { return }
+            guard !snapshot.planCourses.isEmpty else {
+                trainingPlanMessage = "培养方案本次返回为空，已保留"
+                    + (trainingPlan == nil ? "本地派生" : "上次培养方案")
+                return
+            }
+            snapshot.username = username.isEmpty ? nil : username
+            if snapshot.fetchedAt == nil { snapshot.fetchedAt = Date() }
+            trainingPlan = snapshot
+            trainingPlanMessage = nil
+            persist(snapshot, key: Keys.trainingPlan)
+        } catch {
+            guard isLoggedIn else { return }
+            trainingPlanMessage = error.localizedDescription + "（已保留"
+                + (trainingPlan == nil ? "本地派生，分类与要求未知" : "上次培养方案")
+                + "）"
+        }
+    }
+
+    /// 选课课程池同步（只读，90 秒节流同安卓 TTL）：接口不可得时
+    /// 保留上次可用池；从未取到则存不可得快照供页面标注原因并走
+    /// 本地推导。永不代选、不提交。
+    func refreshCoursePool(force: Bool = false) async {
+        guard courseSelectionEnabled else { return }
+        if screenshotPage != nil {
+            if coursePool == nil {
+                coursePool = try? await service.fetchCoursePool()
+            }
+            return
+        }
+        guard isLoggedIn else { return }
+        if !force, let last = lastCoursePoolFetch,
+           Date().timeIntervalSince(last) < 90 {
+            return
+        }
+        lastCoursePoolFetch = Date()
+        do {
+            var snapshot = try await service.fetchCoursePool()
+            guard isLoggedIn else { return }
+            snapshot.username = username.isEmpty ? nil : username
+            if snapshot.available {
+                coursePool = snapshot
+                coursePoolMessage = nil
+            } else if let existing = coursePool, existing.available {
+                coursePoolMessage = snapshot.reasonText
+                    + "（已保留上次可选课程，只读展示）"
+            } else {
+                coursePool = snapshot
+                coursePoolMessage = snapshot.reasonText
+                    + "；下方为本地推导（本学期已选与培养计划未修），非教务可选池"
+            }
+        } catch {
+            guard isLoggedIn else { return }
+            coursePoolMessage = error.localizedDescription + "（已保留"
+                + (coursePool?.available == true ? "上次可选课程" : "本地推导展示")
+                + "）"
+        }
     }
 
     /// 学习通只读同步：失败保留上次条目并如实提示（限流冷却口径）。

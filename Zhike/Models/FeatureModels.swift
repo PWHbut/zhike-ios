@@ -175,7 +175,11 @@ enum GlobalSearch {
         ("自加课", "本地自加课合并课表", "customcourses"),
         ("画布排课", "整周网格点选拖选节次", "canvas"),
         ("成绩预测沙盘", "假设分数试算 GPA 与目标", "sandbox"),
-        ("培养修读树", "分类已通过在修与学分缺口", "studytree")
+        ("培养修读树", "分类已通过在修与学分缺口", "studytree"),
+        ("选课", "只读看可选已选跳教务官方", "courseselection"),
+        ("时间轴", "今日本周课程考试作业聚合", "timeline"),
+        ("提醒中心", "查看管理本地提醒排程", "remindercenter"),
+        ("乐校通付款码", "跳官方 App 或扫一扫出示", "lexiaotongpay")
     ]
 
     /// 子串命中，或简称子序列命中（如“高数”→“高等数学”、“线代”→“线性代数”）。
@@ -239,6 +243,9 @@ struct WeatherSnapshot: Codable, Equatable {
     /// 多模型合成结果；旧缓存无此字段时为 nil（可选字段保旧缓存可解码），
     /// UI 须如实标注「刷新后合成」，不得冒充已合成。
     var multiModel: MultiModel? = nil
+    /// 天气详情（AQI/分钟降水/日出日落/风力/生活指数输入，见
+    /// WeatherExtras.swift）；旧缓存或详情开关关时为 nil，UI 如实标注。
+    var extras: WeatherExtras? = nil
     struct HourPoint: Codable, Equatable, Identifiable {
         var id: String { time }
         var time: String

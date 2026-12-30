@@ -812,6 +812,143 @@ actor LiveAcademicService: AcademicService {
         return out
     }
 
+    // MARK: - 培养方案修读树 / 选课只读池（安卓 urp.py 同口径，只读）
+
+    /// 培养方案：主源 planCompletion「培养方案课程修读情况」树
+    /// （安卓实证裸地址带会话直达）。整页解析不出时，限量跟随同模块
+    /// 子页/脚本挖到的只读地址，再试同模块 callback 查询；全部失败
+    /// 抛错由上层保留本地派生并标注，绝不编造计划全集。
+    func fetchTrainingPlan() async throws -> TrainingPlanSnapshot {
+        let known = "/student/integratedQuery/planCompletion/index"
+        let source = "教务培养方案修读情况"
+        let (data, http) = try await request(known)
+        let html = text(data)
+        if Self.isLoginPage(html) {
+            throw AcademicError.loginFailed("教务会话已失效，请重新登录后查看培养方案")
+        }
+        if http.statusCode < 400,
+           var snapshot = parsePlan(data, source: source) {
+            snapshot.fetchedAt = Date()
+            return snapshot
+        }
+        // 子页/脚本地址限量跟随（只读 GET，同模块路径才跟，防误入他处）。
+        var extraPaths: [String] = []
+        for path in Self.planSublinkPaths(html: html, basePath: known)
+        where !extraPaths.contains(path) && path != known {
+            extraPaths.append(path)
+            if extraPaths.count >= 8 { break }
+        }
+        for path in extraPaths {
+            guard let (subData, subHTTP) = try? await request(path, referer: known),
+                  subHTTP.statusCode < 400,
+                  !Self.isLoginPage(text(subData)) else { continue }
+            if var snapshot = parsePlan(subData, source: source) {
+                snapshot.fetchedAt = Date()
+                return snapshot
+            }
+        }
+        // 同模块 callback 只读查询（与课表/成绩同形态：xnm/xqm 表单回 JSON）。
+        let term = Self.pickTerm(html: html, kind: "wc")
+        if let (cbData, cbHTTP) = try? await request(
+            "/student/integratedQuery/planCompletion/callback", method: "POST",
+            query: ["su": userID],
+            form: ["xnm": term.xnm, "xqm": term.xqm, "kclb": ""],
+            referer: known),
+           cbHTTP.statusCode == 200,
+           !Self.isLoginPage(text(cbData)),
+           var snapshot = parsePlan(cbData, source: source) {
+            snapshot.fetchedAt = Date()
+            return snapshot
+        }
+        throw AcademicError.network(
+            "培养方案修读树本次未取到（接口未开放或页面形态变化），已保留本地派生")
+    }
+
+    /// 培养页解析：先按 JSON/UTF-8 试，失败再按教务编码（GB18030
+    /// 兜底，见 text）解码成 HTML 试，不因编码丢掉整棵树。
+    private func parsePlan(_ data: Data, source: String) -> TrainingPlanSnapshot? {
+        TrainingPlanParser.parse(data: data, source: source)
+            ?? TrainingPlanParser.parse(html: text(data), source: source)
+    }
+
+    /// 从培养页提取同模块子页/脚本只读地址：href 与脚本字符串里
+    /// 含 planCompletion 的站内路径，去重保序；外链/脚本文件不跟。
+    static func planSublinkPaths(html: String, basePath: String) -> [String] {
+        var out: [String] = []
+        let patterns = [#"href\s*=\s*["']([^"']+)["']"#,
+                        #"["'](/student/[^"']*planCompletion[^"']*)["']"#]
+        for pattern in patterns {
+            for match in allMatches(pattern, in: html) {
+                guard let raw = match.first else { continue }
+                let lowered = raw.lowercased()
+                guard lowered.contains("plancompletion"),
+                      !lowered.contains(".js"), !lowered.contains(".css"),
+                      !lowered.hasPrefix("javascript:"), !lowered.hasPrefix("#")
+                else { continue }
+                var path = raw
+                if lowered.hasPrefix("http://") || lowered.hasPrefix("https://") {
+                    guard let comps = URLComponents(string: raw) else { continue }
+                    path = comps.path
+                    if let query = comps.query, !query.isEmpty {
+                        path += "?\(query)"
+                    }
+                } else if !path.hasPrefix("/") {
+                    let dir = (basePath as NSString).deletingLastPathComponent
+                    path = dir + "/" + path
+                }
+                if !out.contains(path) { out.append(path) }
+            }
+        }
+        return out
+    }
+
+    /// 选课可选课程池（只读，安卓 POOL_CANDIDATES 同口径）：常见入口
+    /// 逐个试，只发 GET 查询、不代选不提交；拿不到回 available=false
+    /// 并注明原因（not_open/network），上层改走本地推导并标注。
+    func fetchCoursePool() async throws -> CoursePoolSnapshot {
+        let candidates = ["/student/courseSelect/courseSelect/index",
+                          "/student/courseSelect/freeCourse/index",
+                          "/student/courseSelect/elective/index"]
+        var lastReason = "network"
+        for path in candidates {
+            let data: Data
+            let http: HTTPURLResponse
+            do {
+                (data, http) = try await request(path)
+            } catch let error as AcademicError {
+                if case .loginFailed = error { throw error }
+                // 同一教务地址连不上，换路径也一样，停在这里如实标注。
+                lastReason = "network"
+                break
+            }
+            let body = text(data)
+            if http.statusCode == 401 || http.statusCode == 403
+                || Self.isLoginPage(body) {
+                throw AcademicError.loginFailed("教务会话已失效，请重新登录后查看选课")
+            }
+            guard http.statusCode < 400 else {
+                lastReason = "not_open"
+                continue
+            }
+            var courses: [SelectionCourse] = []
+            if let json = try? JSONSerialization.jsonObject(with: data) {
+                courses = CoursePoolParser.parse(jsonObject: json)
+            }
+            if courses.isEmpty {
+                courses = CoursePoolParser.parse(html: body)
+            }
+            if !courses.isEmpty {
+                return CoursePoolSnapshot(available: true, courses: courses,
+                                          source: "教务选课接口（只读）",
+                                          fetchedAt: Date())
+            }
+            lastReason = "not_open"
+        }
+        return CoursePoolSnapshot(available: false, reason: lastReason,
+                                  source: "教务选课接口（只读）",
+                                  fetchedAt: Date())
+    }
+
     // MARK: - 通用解析工具
 
     static func string(_ value: Any?) -> String {

@@ -20,11 +20,11 @@
       "category": "utilities",
       "versions": [
         {
-          "version": "0.6.0",
+          "version": "0.7.0",
           "buildVersion": "5",
           "date": "2026-12-30T13:00:00+08:00",
-          "localizedDescription": "知课 iOS v0.6.0\n\n新增：自加课与画布排课（本地存储、单双周、12色、冲突检测；合并进课表/概览今日/上课提醒/小组件/灵动岛/全局搜索，课表与概览带自加标记和冲突角标）；成绩预测沙盘（假设在修/未修/重修分数实时试算 GPA/加权均分/已获学分，目标 GPA 反推，情景只存本机）；培养修读树（按分类已通过/在修/未通过/未修与学分缺口；无培养方案注入时分类与要求如实标注未知，不编造）；天气多模型温度合成（ECMWF/CMA/GFS/ICON 等权中位数+模型区间+一致性，当前值仍为主源，单模型缺失降级如实标注，天气页可关）。自加课与预测修读树各带设置开关（默认开，关闭只隐藏入口与合并显示、不删本地数据）。\n\n说明：未签名 IPA，SideStore/AltStore 重签名安装，免费账号7天续签；最低 iOS 17.0。待真机验证。",
-          "downloadURL": "https://github.com/PWHbut/zhike-ios/releases/download/v0.6.0/Zhike-0.6.0-unsigned.ipa",
+          "localizedDescription": "知课 iOS v0.7.0\n\n全部 partial 补齐：课表列表视图/学年学期筛选/课程笔记/调课标记、培养方案解析接入修读树与沙盘、选课只读页、天气 AQI/分钟降水/生活指数/日出日落弧/风力罗盘、时间轴、提醒中心、设置搜索定位高亮、乐校通付款码入口、教务课颜色自定义与恢复默认。新功能均带设置开关默认开。\n\n说明：未签名 IPA，SideStore/AltStore 重签名安装，免费账号7天续签；最低 iOS 17.0。待真机验证。",
+          "downloadURL": "https://github.com/PWHbut/zhike-ios/releases/download/v0.7.0/Zhike-0.7.0-unsigned.ipa",
           "minOSVersion": "17.0"
         },
         {

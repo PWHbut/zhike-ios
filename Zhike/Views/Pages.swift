@@ -135,9 +135,12 @@ struct CourseRow: View {
     var dimmed: Bool = false
     /// 与其他课同星期节次周次重叠（合并课表冲突口径），显示冲突角标。
     var isConflict: Bool = false
+    @ObservedObject private var scheduleExtras = ScheduleExtrasStore.shared
     private var isCustom: Bool { CustomCourse.isCustomID(course.id) }
-    /// 课程配色（前 12 精选、超出黄金角生成，不同课不同色）。
-    private var color: Color { ZK.courseColor(course.colorIndex) }
+    /// 课程配色：自定义色优先于自适应色（概览与课表共用此行，同步生效）。
+    private var color: Color {
+        ZK.courseColor(scheduleExtras.resolvedColorIndex(for: course))
+    }
     var body: some View {
         HStack(spacing: 12) {
             RoundedRectangle(cornerRadius: 3)
@@ -149,6 +152,14 @@ struct CourseRow: View {
                         .fixedSize(horizontal: false, vertical: true)
                     if isCustom { ZKCourseBadge(text: "自加") }
                     if isConflict { ZKCourseBadge(text: "冲突", color: ZK.danger) }
+                    if scheduleExtras.rescheduleMarkEnabled,
+                       scheduleExtras.mark(for: course) != nil {
+                        ZKCourseBadge(text: "调课", color: ZK.warning)
+                    }
+                    if scheduleExtras.courseNotesEnabled,
+                       scheduleExtras.noteCount(for: course) > 0 {
+                        ZKCourseBadge(text: "笔记 \(scheduleExtras.noteCount(for: course))")
+                    }
                 }
                 Text(detailText)
                     .font(.subheadline).foregroundStyle(ZK.textSecondary)
@@ -283,6 +294,7 @@ struct OverviewView: View {
     /// 可选导航回调（父级接线后空闲教室卡可真实跳转，字符串同 MoreView：
     /// exams/grades/freerooms/settings）；无回调时卡片只作数量+提示，不假装可点。
     var onNavigate: ((String) -> Void)? = nil
+    @ObservedObject private var scheduleExtras = ScheduleExtrasStore.shared
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     /// regular（iPad）按可用宽度自适应多列；compact 保持单列。
@@ -363,6 +375,15 @@ struct OverviewView: View {
         }
         .background(ZK.background)
         .refreshable { await state.refresh() }
+        // 调课检测随概览出现同步观察，角标不依赖先打开课表页。
+        .task {
+            scheduleExtras.observeAcademicCourses(
+                state.courses, notices: state.notices, owner: state.username)
+        }
+        .onChange(of: state.courses) { _, courses in
+            scheduleExtras.observeAcademicCourses(
+                courses, notices: state.notices, owner: state.username)
+        }
     }
 
     @ViewBuilder
@@ -553,7 +574,25 @@ struct ScheduleView: View {
     @State private var selectedWeek = 0
     @State private var courseQuery = ""
     @State private var onlySelectedWeek = false
+    /// 课表增强：列表/网格模式与五项开关在本地 Store（默认开），
+    /// 学期选择空字符串 = 当前学期，点课程块/列表行打开详情。
+    @ObservedObject private var scheduleExtras = ScheduleExtrasStore.shared
+    @State private var termSelection = ""
+    @State private var selectedCourse: Course? = nil
     private var names: [String] { ["周一", "周二", "周三", "周四", "周五", "周六", "周日"] }
+    private var currentTermLabel: String? { ScheduleTermFilter.currentTermLabel() }
+    private var historicalTerms: [String] {
+        ScheduleTermFilter.historicalTerms(grades: state.grades,
+                                           currentLabel: currentTermLabel)
+    }
+    private var isHistoricalTerm: Bool {
+        scheduleExtras.termFilterEnabled
+            && !ScheduleTermFilter.isCurrentTerm(selection: termSelection,
+                                                 currentLabel: currentTermLabel)
+    }
+    private var isListMode: Bool {
+        scheduleExtras.listViewEnabled && scheduleExtras.viewMode == "list"
+    }
     private var currentWeek: Int { CourseSchedule.currentWeek() }
     private var displayWeek: Int {
         selectedWeek > 0 ? selectedWeek : max(currentWeek, 1)
@@ -605,7 +644,10 @@ struct ScheduleView: View {
                           systemImage: "calendar")
                         .font(.subheadline.bold()).foregroundStyle(ZK.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text("整周网格 · 左右滑切周，今天列已高亮")
+                    Text(isHistoricalTerm
+                         ? "历史学期 · 已出成绩课程"
+                         : (isListMode ? "列表视图 · 按星期分组，点课程看详情"
+                            : "整周网格 · 左右滑切周，今天列已高亮，点课程看详情"))
                         .font(.caption).foregroundStyle(ZK.textSecondary)
                 }
                 Spacer()
@@ -620,40 +662,84 @@ struct ScheduleView: View {
                 }
                 .accessibilityLabel("下一周")
             }
-            HStack(spacing: 12) {
-                TextField("搜课程/教师/教室", text: $courseQuery)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled(true)
-                    .padding(.horizontal, 12).padding(.vertical, 8)
-                    .background(ZK.cardElevated,
-                                in: RoundedRectangle(cornerRadius: ZK.radiusSmall))
-                Toggle("只看该周", isOn: $onlySelectedWeek)
-                    .font(.subheadline).fixedSize().tint(ZK.primary)
-                Toggle("突出该周", isOn: $highlightCurrentWeek)
-                    .font(.subheadline).fixedSize().tint(ZK.primary)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 12) {
+                    TextField("搜课程/教师/教室", text: $courseQuery)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled(true)
+                        .padding(.horizontal, 12).padding(.vertical, 8)
+                        .background(ZK.cardElevated,
+                                    in: RoundedRectangle(cornerRadius: ZK.radiusSmall))
+                    Toggle("只看该周", isOn: $onlySelectedWeek)
+                        .font(.subheadline).fixedSize().tint(ZK.primary)
+                    Toggle("突出该周", isOn: $highlightCurrentWeek)
+                        .font(.subheadline).fixedSize().tint(ZK.primary)
+                }
+                if scheduleExtras.listViewEnabled || scheduleExtras.termFilterEnabled {
+                    HStack(spacing: 12) {
+                        if scheduleExtras.listViewEnabled {
+                            Picker("课表视图", selection: $scheduleExtras.viewMode) {
+                                Text("网格").tag("grid")
+                                Text("列表").tag("list")
+                            }
+                            .pickerStyle(.segmented)
+                            .frame(maxWidth: 160)
+                            .accessibilityLabel("课表视图切换")
+                        }
+                        if scheduleExtras.termFilterEnabled {
+                            Picker("学年学期", selection: $termSelection) {
+                                Text(currentTermLabel.map { "当前学期 · \($0)" }
+                                     ?? "当前学期").tag("")
+                                ForEach(historicalTerms, id: \.self) { term in
+                                    Text(term).tag(term)
+                                }
+                            }
+                            .pickerStyle(.menu)
+                            .tint(ZK.primary)
+                            .accessibilityLabel("学年学期筛选")
+                        }
+                        Spacer()
+                    }
+                }
             }
             .padding(.horizontal, ZK.pagePadding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(12)
             .zkCard()
             .padding(.horizontal, ZK.pagePadding)
-            if state.mergedCourses.isEmpty {
+            if state.mergedCourses.isEmpty, !isHistoricalTerm {
                 Text("暂无课表数据，下拉刷新重试")
                     .font(.subheadline).foregroundStyle(ZK.textSecondary)
                     .padding(.horizontal, ZK.pagePadding)
             }
-            // iPhone 与 iPad 统一整周网格：列宽保底、宽度不足时横向滚动，
-            // 不再用星期分段列表（网格课程块已带无障碍标签）。
-            WeekGridView(courses: filteredCourses, names: names,
-                         currentWeek: displayWeek, highlightCurrentWeek: highlightCurrentWeek,
-                         conflictingIDs: state.conflictingCourseIDs)
-                .refreshable { await state.refresh() }
-                .gesture(DragGesture(minimumDistance: 60).onEnded { value in
-                    // 横向滑动切周（与网格横向滚动并存：大位移才切周）。
-                    if abs(value.translation.width) > abs(value.translation.height) * 2 {
-                        stepWeek(value.translation.width < 0 ? 1 : -1)
-                    }
-                })
+            if isHistoricalTerm {
+                // 历史学期无排课数据，如实展示该学期已出成绩课程。
+                TermGradeListView(
+                    term: termSelection,
+                    grades: ScheduleTermFilter.grades(forTerm: termSelection,
+                                                      in: state.grades))
+                    .refreshable { await state.refresh() }
+            } else if isListMode {
+                ScheduleListView(courses: filteredCourses,
+                                 displayWeek: displayWeek,
+                                 highlightCurrentWeek: highlightCurrentWeek,
+                                 conflictingIDs: state.conflictingCourseIDs,
+                                 onSelect: { selectedCourse = $0 })
+                    .refreshable { await state.refresh() }
+            } else {
+                // iPhone 与 iPad 统一整周网格：列宽保底、宽度不足时横向滚动。
+                WeekGridView(courses: filteredCourses, names: names,
+                             currentWeek: displayWeek, highlightCurrentWeek: highlightCurrentWeek,
+                             conflictingIDs: state.conflictingCourseIDs,
+                             onSelect: { selectedCourse = $0 })
+                    .refreshable { await state.refresh() }
+                    .gesture(DragGesture(minimumDistance: 60).onEnded { value in
+                        // 横向滑动切周（与网格横向滚动并存：大位移才切周）。
+                        if abs(value.translation.width) > abs(value.translation.height) * 2 {
+                            stepWeek(value.translation.width < 0 ? 1 : -1)
+                        }
+                    })
+            }
         }
         .padding(.top, ZK.spacing)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -662,6 +748,24 @@ struct ScheduleView: View {
                      bounceEnabled: state.bounceEnabled,
                      reduceMotion: reduceMotion)
         .task { notificationStatus = await state.reconcileNotificationPermission() }
+        // 调课检测：出现与每次同步后与上次课表基线对比（本地标记）。
+        .task {
+            scheduleExtras.observeAcademicCourses(
+                state.courses, notices: state.notices, owner: state.username)
+        }
+        .onChange(of: state.courses) { _, courses in
+            scheduleExtras.observeAcademicCourses(
+                courses, notices: state.notices, owner: state.username)
+        }
+        .onChange(of: state.notices) { _, notices in
+            scheduleExtras.observeAcademicCourses(
+                state.courses, notices: notices, owner: state.username)
+        }
+        .sheet(item: $selectedCourse) { course in
+            CourseDetailView(
+                course: state.mergedCourses.first { $0.id == course.id } ?? course,
+                isConflict: state.conflictingCourseIDs.contains(course.id))
+        }
         // 回前台复核权限（G9）：系统设置里关掉通知后横幅与开关立即对齐。
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
@@ -681,6 +785,8 @@ struct WeekGridView: View {
     var highlightCurrentWeek: Bool = true
     /// 合并全表冲突课程 id（筛选后仍按全表口径标角标，不因搜索消失）。
     var conflictingIDs: Set<String> = []
+    /// 点课程块打开详情（笔记/调课标记/颜色自定义）。
+    var onSelect: ((Course) -> Void)? = nil
 
     // 尺寸随 Dynamic Type 缩放（ScaledMetric），大字号下行高/列宽跟着长，
     // 课程块文字不被写死行高裁掉；宽度不足时横向滚动兜底（见 body）。
@@ -795,7 +901,8 @@ struct WeekGridView: View {
                 CourseGridCard(course: course,
                                dimmed: highlightCurrentWeek
                                    && !CourseSchedule.isInWeek(course, week: currentWeek),
-                               isConflict: conflictingIDs.contains(course.id))
+                               isConflict: conflictingIDs.contains(course.id),
+                               onSelect: onSelect)
                     .frame(width: columnWidth - CGFloat(min(lane, 3)) * 6,
                            height: CGFloat(span) * rowHeight + CGFloat(span - 1) * spacing)
                     .offset(x: x(forWeekday: course.weekday, columnWidth: columnWidth)
@@ -813,8 +920,13 @@ struct CourseGridCard: View {
     var dimmed: Bool = false
     /// 与其他课冲突（合并口径），块内显示冲突角标。
     var isConflict: Bool = false
+    var onSelect: ((Course) -> Void)? = nil
+    @ObservedObject private var scheduleExtras = ScheduleExtrasStore.shared
     private var isCustom: Bool { CustomCourse.isCustomID(course.id) }
-    private var color: Color { ZK.courseColor(course.colorIndex) }
+    /// 自定义色优先于自适应色（与列表/概览同一口径）。
+    private var color: Color {
+        ZK.courseColor(scheduleExtras.resolvedColorIndex(for: course))
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             // 宁小勿切：课名/教室/教师允许换行 + 缩小字号，不单行截断；
@@ -822,10 +934,16 @@ struct CourseGridCard: View {
             Text(course.name).font(.caption.bold()).foregroundStyle(ZK.textPrimary)
                 .minimumScaleFactor(0.7)
                 .fixedSize(horizontal: false, vertical: true)
-            if isCustom || isConflict {
+            if isCustom || isConflict
+                || (scheduleExtras.rescheduleMarkEnabled
+                    && scheduleExtras.mark(for: course) != nil) {
                 HStack(spacing: 4) {
                     if isCustom { ZKCourseBadge(text: "自加") }
                     if isConflict { ZKCourseBadge(text: "冲突", color: ZK.danger) }
+                    if scheduleExtras.rescheduleMarkEnabled,
+                       scheduleExtras.mark(for: course) != nil {
+                        ZKCourseBadge(text: "调课", color: ZK.warning)
+                    }
                 }
             }
             Text(course.room).font(.caption2).foregroundStyle(ZK.textSecondary)
@@ -849,7 +967,11 @@ struct CourseGridCard: View {
         }
         .clipped()
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(course.name)\(isCustom ? "，自加课" : "")\(isConflict ? "，与其他课程时间冲突" : "")，第\(course.startPeriod)到\(course.endPeriod)节，\(course.room)，\(course.teacher)\(dimmed ? "，本周不上" : "")")
+        .contentShape(Rectangle())
+        .onTapGesture { onSelect?(course) }
+        .accessibilityAddTraits(.isButton)
+        .accessibilityHint("打开课程详情")
+        .accessibilityLabel("\(course.name)\(isCustom ? "，自加课" : "")\(isConflict ? "，与其他课程时间冲突" : "")\(scheduleExtras.rescheduleMarkEnabled && scheduleExtras.mark(for: course) != nil ? "，已调课" : "")，第\(course.startPeriod)到\(course.endPeriod)节，\(course.room)，\(course.teacher)\(dimmed ? "，本周不上" : "")")
         .contextMenu {
             Button {
                 UIPasteboard.general.string =
@@ -1208,10 +1330,13 @@ private struct ZKGroupCard<Content: View>: View {
 }
 
 private struct ZKRowDivider: View {
+    @Environment(\.zkSettingsQuery) private var settingsQuery
     var body: some View {
-        Rectangle().fill(ZK.separator).frame(height: 0.5)
-            .padding(.leading, 52)
-            .padding(.vertical, 2)
+        if !SettingsSearchLogic.isSearching(settingsQuery) {
+            Rectangle().fill(ZK.separator).frame(height: 0.5)
+                .padding(.leading, 52)
+                .padding(.vertical, 2)
+        }
     }
 }
 
@@ -1271,6 +1396,8 @@ private struct ZKInfoRow: View {
     var subtitle: String? = nil
     var value: String? = nil
     var valueColor: Color = ZK.textSecondary
+    @Environment(\.zkSettingsQuery) private var settingsQuery
+    @Environment(\.zkSettingsLoggedIn) private var settingsLoggedIn
     var body: some View {
         HStack(spacing: 12) {
             if let icon { ZKRowIcon(icon: icon) }
@@ -1291,6 +1418,8 @@ private struct ZKInfoRow: View {
         }
         .padding(.vertical, 8)
         .accessibilityElement(children: .combine)
+        .zkSettingsTitleRow(title: title, query: settingsQuery,
+                            isLoggedIn: settingsLoggedIn)
     }
 }
 
@@ -1298,7 +1427,8 @@ private struct ZKInfoRow: View {
 private enum MoreDestination: String, Identifiable {
     case exams, grades, freerooms, settings, notices, search, training, profile
     case report, weather, electricity, lexiaotong, chaoxing
-    case customcourses, canvas, sandbox, studytree
+    case customcourses, canvas, sandbox, studytree, courseselection
+    case timeline, remindercenter, lexiaotongpay
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -1319,6 +1449,10 @@ private enum MoreDestination: String, Identifiable {
         case .canvas: return "画布排课"
         case .sandbox: return "成绩预测沙盘"
         case .studytree: return "培养修读树"
+        case .courseselection: return "选课（只读）"
+        case .timeline: return "时间轴"
+        case .remindercenter: return "提醒中心"
+        case .lexiaotongpay: return "乐校通付款码"
         }
     }
 }
@@ -1437,8 +1571,29 @@ struct MoreView: View {
                         CanvasScheduleView(academicCourses: state.courses,
                                            store: state.customCourseStore,
                                            hapticsEnabled: state.hapticsEnabled)
+                    case .timeline: TimelineView()
+                    case .remindercenter: ReminderCenterView()
+                    case .lexiaotongpay:
+                        LexiaotongView(
+                            onOpenWeChatScan: {
+                                Task { if await !OfficialJump.openWeChatScan() {
+                                    campusNotice = "未能自动打开微信扫一扫，请手动打开微信扫设备码"
+                                } }
+                            },
+                            onOpenAlipayScan: {
+                                Task { if await !OfficialJump.openAlipayScan() {
+                                    campusNotice = "未能自动打开支付宝扫一扫，请手动打开支付宝扫设备码"
+                                } }
+                            },
+                            onOpenOfficialApp: {
+                                Task { if await !OfficialJump.openLexiaotongApp() {
+                                    campusNotice = "未检测到乐校通官方 App，请先安装后重试"
+                                } }
+                            },
+                            focusPayment: true)
                     case .sandbox: GradeSandboxView()
                     case .studytree: StudyTreeView()
+                    case .courseselection: CourseSelectionView()
                     case .chaoxing:
                         ChaoxingView(items: state.chaoxingItems, bound: chaoxingBound,
                                      message: state.chaoxingMessage,
@@ -1481,6 +1636,17 @@ struct MoreView: View {
     }
 
     private func navigate(_ key: String) {
+        // 功能开关关闭时入口隐藏，外部跳转同样拦截并如实提示。
+        let gated: [String: Bool] = [
+            "timeline": state.timelineEnabled,
+            "remindercenter": state.reminderCenterEnabled,
+            "lexiaotong": state.lexiaotongEnabled,
+            "lexiaotongpay": state.lexiaotongEnabled
+        ]
+        if let enabled = gated[key], !enabled {
+            campusNotice = "该功能已在设置中关闭，可在设置里重新开启"
+            return
+        }
         // 底栏页交父级切 tab；其余功能页走 sheet 原生呈现（HIG）。
         if let onNavigate, ["freerooms", "grades", "schedule", "overview"].contains(key) {
             onNavigate(key)
@@ -1592,6 +1758,20 @@ struct MoreView: View {
                      value: state.unreadNoticeCount > 0 ? "\(state.unreadNoticeCount) 未读" : nil) {
                 navigate("notices")
             }
+            if state.timelineEnabled {
+                ZKRowDivider()
+                ZKNavRow(icon: "calendar.badge.clock", title: "时间轴",
+                         subtitle: "今日/本周课程、考试与作业截止聚合") {
+                    navigate("timeline")
+                }
+            }
+            if state.reminderCenterEnabled {
+                ZKRowDivider()
+                ZKNavRow(icon: "bell.badge", title: "提醒中心",
+                         subtitle: "查看与管理本地提醒排程与开关") {
+                    navigate("remindercenter")
+                }
+            }
             ZKRowDivider()
             ZKNavRow(icon: "magnifyingglass", title: "全局搜索",
                      subtitle: "搜课程、成绩、考试与功能") {
@@ -1675,6 +1855,15 @@ struct MoreView: View {
                     navigate("studytree")
                 }
             }
+            if state.courseSelectionEnabled {
+                ZKRowDivider()
+                ZKNavRow(icon: "checklist", title: "选课（只读）",
+                         subtitle: "看可选/已选课程，正式选课跳教务官方",
+                         value: state.coursePool?.available == true
+                             ? "\(state.coursePool?.courses.count ?? 0) 门" : nil) {
+                    navigate("courseselection")
+                }
+            }
             ZKRowDivider()
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 12) {
@@ -1730,9 +1919,19 @@ struct MoreView: View {
                 }
                 ZKRowDivider()
             }
-            ZKNavRow(icon: "qrcode", title: "乐校通",
-                     subtitle: "微信/支付宝扫设备码，每次扫码") {
-                navigate("lexiaotong")
+            if state.lexiaotongEnabled {
+                ZKNavRow(icon: "qrcode", title: "乐校通",
+                         subtitle: "微信/支付宝扫设备码，每次扫码") {
+                    navigate("lexiaotong")
+                }
+                ZKRowDivider()
+                ZKNavRow(icon: "qrcode.viewfinder", title: "乐校通付款码",
+                         subtitle: "跳官方 App 或扫一扫出示，不承诺免扫") {
+                    navigate("lexiaotongpay")
+                }
+            } else {
+                ZKInfoRow(icon: "qrcode", title: "乐校通",
+                          subtitle: "已在设置中关闭", value: "已关闭")
             }
         }
     }
@@ -1911,22 +2110,63 @@ struct SettingsView: View {
     @State private var notificationStatus: UNAuthorizationStatus = .notDetermined
     @State private var endpointText: String = AcademicEndpoint.customBase ?? ""
     @State private var endpointMessage: String?
+    @State private var searchQuery = ""
+    @State private var lastLocatedID: String?
+
+    /// 设置搜索进行中（开关开且查询非空）：分组/行按目录过滤、命中行高亮。
+    private var isSearchingSettings: Bool {
+        state.settingsSearchEnabled
+            && SettingsSearchLogic.isSearching(searchQuery)
+    }
+
+    private func groupVisible(_ group: String) -> Bool {
+        guard state.settingsSearchEnabled else { return true }
+        return SettingsSearchLogic.isGroupVisible(
+            group: group, query: searchQuery, isLoggedIn: state.isLoggedIn)
+    }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: ZK.spacing) {
-                appearanceGroup
-                reminderGroup
-                accountGroup
-                dataGroup
-                chaoxingCampusGroup
-                aboutGroup
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: ZK.spacing) {
+                    if isSearchingSettings {
+                        SettingsSearchSummaryView(
+                            query: searchQuery,
+                            isLoggedIn: state.isLoggedIn) { id in
+                            lastLocatedID = id
+                            withAnimation {
+                                proxy.scrollTo(id, anchor: .center)
+                            }
+                        }
+                    }
+                    if groupVisible("外观") { appearanceGroup }
+                    if groupVisible("提醒") { reminderGroup }
+                    if groupVisible("账号与安全") { accountGroup }
+                    if groupVisible("教务与数据") { dataGroup }
+                    if groupVisible("学习通与校园") { chaoxingCampusGroup }
+                    if groupVisible("关于") { aboutGroup }
+                }
+                .padding(ZK.pagePadding)
+                .contentWidthLimit()
             }
-            .padding(ZK.pagePadding)
-            .contentWidthLimit()
+            .background(ZK.background)
+            .refreshable { await state.refresh() }
+            .zkSearchable(enabled: state.settingsSearchEnabled,
+                          text: $searchQuery,
+                          prompt: "搜索设置，如提醒、深色、付款码")
+            .environment(\.zkSettingsQuery,
+                         state.settingsSearchEnabled ? searchQuery : "")
+            .environment(\.zkSettingsLoggedIn, state.isLoggedIn)
+            // 首个命中行变化时定位滚动到该行（高亮行即定位目标）。
+            .onChange(of: searchQuery) { _, query in
+                guard state.settingsSearchEnabled,
+                      let first = SettingsSearchLogic.firstMatchID(
+                        query: query, isLoggedIn: state.isLoggedIn),
+                      first != lastLocatedID else { return }
+                lastLocatedID = first
+                withAnimation { proxy.scrollTo(first, anchor: .center) }
+            }
         }
-        .background(ZK.background)
-        .refreshable { await state.refresh() }
         .sheet(isPresented: $localShowLogin) {
             LoginView().environmentObject(state)
         }
@@ -1936,6 +2176,9 @@ struct SettingsView: View {
             if phase == .active {
                 Task { notificationStatus = await state.reconcileNotificationPermission() }
             }
+        }
+        .onChange(of: state.settingsSearchEnabled) { _, enabled in
+            if !enabled { searchQuery = ""; lastLocatedID = nil }
         }
     }
 
@@ -1962,6 +2205,8 @@ struct SettingsView: View {
                 .accessibilityLabel("深浅模式")
             }
             .padding(.vertical, 8)
+            .zkSettingsRow(id: "appearanceMode", query: searchQuery,
+                           isLoggedIn: state.isLoggedIn)
             ZKRowDivider()
             VStack(alignment: .leading, spacing: 8) {
                 Text("底栏样式").font(.body).foregroundStyle(ZK.textPrimary)
@@ -1973,6 +2218,8 @@ struct SettingsView: View {
                 .accessibilityLabel("底栏样式")
             }
             .padding(.vertical, 8)
+            .zkSettingsRow(id: "barStyle", query: searchQuery,
+                           isLoggedIn: state.isLoggedIn)
             ZKRowDivider()
             ZKToggleRow(title: "震动反馈",
                         subtitle: "点击与切换时轻震",
@@ -2008,6 +2255,8 @@ struct SettingsView: View {
                 settingsButton(title: "去系统设置开启实时活动", icon: "gear") {
                     NotificationManager.openSystemSettings()
                 }
+                .zkSettingsRow(id: "liveActivityStatus", query: searchQuery,
+                               isLoggedIn: state.isLoggedIn, scrollID: false)
             }
             ZKRowDivider()
             ZKStepperRow(title: "上课提前提醒",
@@ -2021,6 +2270,10 @@ struct SettingsView: View {
                     }
                 }
             ZKRowDivider()
+            ZKToggleRow(title: "考试提醒",
+                        subtitle: "考试前本地通知提醒，关闭清掉已排考试提醒",
+                        isOn: $state.examReminderEnabled)
+            ZKRowDivider()
             ZKStepperRow(title: "考试提前提醒",
                          valueText: state.examReminderDays == 0
                              ? "考试当天同一时刻"
@@ -2030,6 +2283,12 @@ struct SettingsView: View {
                 .font(.caption).foregroundStyle(ZK.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.vertical, 6)
+                .zkSettingsRow(id: "examReminder", query: searchQuery,
+                               isLoggedIn: state.isLoggedIn, scrollID: false)
+            ZKRowDivider()
+            ZKToggleRow(title: "提醒中心入口",
+                        subtitle: "更多页查看与管理本地提醒排程；关闭只隐藏入口，不关提醒本身",
+                        isOn: $state.reminderCenterEnabled)
             ZKRowDivider()
             ZKInfoRow(title: "通知权限",
                       value: NotificationManager.statusText(notificationStatus),
@@ -2038,6 +2297,8 @@ struct SettingsView: View {
                 settingsButton(title: "去系统设置开启通知", icon: "bell") {
                     NotificationManager.openSystemSettings()
                 }
+                .zkSettingsRow(id: "notificationPermission", query: searchQuery,
+                               isLoggedIn: state.isLoggedIn, scrollID: false)
             } else if notificationStatus == .notDetermined {
                 settingsButton(title: "申请通知权限", icon: "bell.badge") {
                     Task {
@@ -2045,6 +2306,8 @@ struct SettingsView: View {
                         notificationStatus = await state.reconcileNotificationPermission()
                     }
                 }
+                .zkSettingsRow(id: "notificationPermission", query: searchQuery,
+                               isLoggedIn: state.isLoggedIn, scrollID: false)
             }
         }
     }
@@ -2065,11 +2328,16 @@ struct SettingsView: View {
                 settingsButton(title: "登录教务", icon: "arrow.right.circle") {
                     requestLogin()
                 }
+                .zkSettingsRow(id: "accountID", query: searchQuery,
+                               isLoggedIn: state.isLoggedIn, scrollID: false)
                 if state.hasSavedCredentials {
                     Text("已保留登录凭据，可在登录页用\(BiometricAuth.kindName)或设备密码解锁登录")
                         .font(.caption).foregroundStyle(ZK.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.vertical, 6)
+                        .zkSettingsRow(id: "accountID", query: searchQuery,
+                                       isLoggedIn: state.isLoggedIn,
+                                       scrollID: false)
                 }
             }
             ZKRowDivider()
@@ -2102,6 +2370,8 @@ struct SettingsView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("退出登录，保留登录凭据")
+                .zkSettingsRow(id: "logout", query: searchQuery,
+                               isLoggedIn: state.isLoggedIn)
             }
         }
     }
@@ -2159,6 +2429,8 @@ struct SettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.vertical, 8)
+            .zkSettingsRow(id: "endpoint", query: searchQuery,
+                           isLoggedIn: state.isLoggedIn)
             ZKRowDivider()
             ZKToggleRow(title: "自动同步",
                         subtitle: "使用中每 3 分钟同步教务，派生页面/小组件/提醒跟随更新",
@@ -2171,6 +2443,21 @@ struct SettingsView: View {
             ZKToggleRow(title: "成绩预测与修读树",
                         subtitle: "预测沙盘试算 GPA、培养修读树看分类缺口；关闭只隐藏入口，不删本地情景",
                         isOn: $state.gradePlanEnabled)
+            ZKRowDivider()
+            ZKToggleRow(title: "选课（只读）",
+                        subtitle: "只读看可选/已选课程，正式选课跳教务官方，不代选不提交；关闭只隐藏入口",
+                        isOn: $state.courseSelectionEnabled)
+            ZKRowDivider()
+            ZKToggleRow(title: "时间轴入口",
+                        subtitle: "更多页今日/本周课程、考试与作业截止聚合；关闭只隐藏入口",
+                        isOn: $state.timelineEnabled)
+            ZKRowDivider()
+            ZKToggleRow(title: "设置搜索",
+                        subtitle: "设置页顶部搜索过滤并高亮定位设置行",
+                        isOn: $state.settingsSearchEnabled)
+            ZKRowDivider()
+            // 课表增强五项开关（列表视图/学期筛选/笔记/调课标记/颜色自定义，默认开）。
+            ScheduleExtrasSettingsRows()
             ZKRowDivider()
             ZKInfoRow(icon: "clock", title: "数据更新于",
                       value: updatedText,
@@ -2186,11 +2473,16 @@ struct SettingsView: View {
                            disabled: !state.isLoggedIn || state.isLoading) {
                 Task { await state.refresh() }
             }
+            .zkSettingsRow(id: "refreshData", query: searchQuery,
+                           isLoggedIn: state.isLoggedIn)
             if !state.isLoggedIn {
                 Text("登录后才能刷新教务数据；未登录时不显示本地缓存数据。")
                     .font(.caption).foregroundStyle(ZK.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.vertical, 6)
+                    .zkSettingsRow(id: "refreshData", query: searchQuery,
+                                   isLoggedIn: state.isLoggedIn,
+                                   scrollID: false)
             }
         }
     }
@@ -2243,6 +2535,10 @@ struct SettingsView: View {
             ZKToggleRow(title: "教务变动通知",
                         subtitle: "新成绩/调课等变动本地通知（需通知权限）",
                         isOn: $state.changeReminder)
+            ZKRowDivider()
+            ZKToggleRow(title: "乐校通入口",
+                        subtitle: "校园服务乐校通与付款码入口，跳官方完成；关闭隐藏入口",
+                        isOn: $state.lexiaotongEnabled)
         }
     }
 
@@ -2261,6 +2557,8 @@ struct SettingsView: View {
                 .font(.caption).foregroundStyle(ZK.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.vertical, 8)
+                .zkSettingsRow(id: "aboutText", query: searchQuery,
+                               isLoggedIn: state.isLoggedIn)
         }
     }
 
@@ -2290,6 +2588,8 @@ private struct ZKToggleRow: View {
     var subtitle: String? = nil
     @Binding var isOn: Bool
     var disabled: Bool = false
+    @Environment(\.zkSettingsQuery) private var settingsQuery
+    @Environment(\.zkSettingsLoggedIn) private var settingsLoggedIn
     var body: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
@@ -2308,6 +2608,8 @@ private struct ZKToggleRow: View {
                 .accessibilityLabel(title)
         }
         .padding(.vertical, 8)
+        .zkSettingsTitleRow(title: title, query: settingsQuery,
+                            isLoggedIn: settingsLoggedIn)
     }
 }
 
@@ -2318,6 +2620,8 @@ private struct ZKStepperRow: View {
     @Binding var value: Int
     let range: ClosedRange<Int>
     var step: Int = 1
+    @Environment(\.zkSettingsQuery) private var settingsQuery
+    @Environment(\.zkSettingsLoggedIn) private var settingsLoggedIn
     var body: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
@@ -2331,6 +2635,8 @@ private struct ZKStepperRow: View {
                 .accessibilityLabel("\(title)，\(valueText)")
         }
         .padding(.vertical, 8)
+        .zkSettingsTitleRow(title: title, query: settingsQuery,
+                            isLoggedIn: settingsLoggedIn)
     }
 }
 

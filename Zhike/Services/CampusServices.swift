@@ -34,6 +34,12 @@ enum WeatherService {
             var humidity: Int
             var weatherCode: Int
             var windSpeed: Double
+            // 天气详情附加字段（可选：缺失只降级详情板块，不拖垮主源）。
+            var windDirection: Double?
+            var windGusts: Double?
+            var pressureMSL: Double?
+            var cloudCover: Int?
+            var isDay: Int?
 
             enum CodingKeys: String, CodingKey {
                 case time
@@ -42,6 +48,11 @@ enum WeatherService {
                 case humidity = "relative_humidity_2m"
                 case weatherCode = "weather_code"
                 case windSpeed = "wind_speed_10m"
+                case windDirection = "wind_direction_10m"
+                case windGusts = "wind_gusts_10m"
+                case pressureMSL = "pressure_msl"
+                case cloudCover = "cloud_cover"
+                case isDay = "is_day"
             }
         }
 
@@ -62,18 +73,44 @@ enum WeatherService {
             var weatherCode: [Int]
             var maxTemp: [Double]
             var minTemp: [Double]
+            // 天气详情附加字段（可选，逐项容错同 Current）。
+            var sunrise: [String]?
+            var sunset: [String]?
+            var uvIndexMax: [Double?]?
+            var precipitationSum: [Double?]?
+            var precipitationProbabilityMax: [Int?]?
 
             enum CodingKeys: String, CodingKey {
                 case time
                 case weatherCode = "weather_code"
                 case maxTemp = "temperature_2m_max"
                 case minTemp = "temperature_2m_min"
+                case sunrise
+                case sunset
+                case uvIndexMax = "uv_index_max"
+                case precipitationSum = "precipitation_sum"
+                case precipitationProbabilityMax = "precipitation_probability_max"
             }
+        }
+
+        /// 15 分钟降水（minutely_15；中国地区为逐小时插值，UI 明示）。
+        /// 整个段可选：缺失只降级分钟降水板块。
+        struct Minutely: Decodable {
+            var time: [String]
+            var precipitation: [Double?]?
         }
 
         var current: Current
         var hourly: Hourly
         var daily: Daily
+        var minutely15: Minutely?
+
+        enum CodingKeys: String, CodingKey {
+            case current
+            case hourly
+            case daily
+            case minutely15 = "minutely_15"
+        }
     }
 
     /// 多模型原始序列（按模型下标对齐 WeatherMultiModel.modelIDs；
@@ -217,13 +254,17 @@ enum WeatherService {
 
     /// 拉取当前天气 + 未来 24 小时逐小时 + 7 日预报（Asia/Shanghai）。
     /// 主源任何一步失败都抛带中文说明的错误，不返回假数据；
-    /// 多模型（开关开时）与主源并行请求，失败只降级标注不抛错。
+    /// 多模型（开关开时）与主源并行请求，失败只降级标注不抛错；
+    /// 天气详情（AQI/分钟降水/日出日落/风力，开关开时）同理并行降级。
     static func fetch(latitude: Double, longitude: Double,
                       placeName: String,
-                      multiModelEnabled: Bool = WeatherMultiModel.isEnabled)
+                      multiModelEnabled: Bool = WeatherMultiModel.isEnabled,
+                      extrasEnabled: Bool = WeatherExtrasLogic.isEnabled)
         async throws -> WeatherSnapshot {
         async let multiRaw = fetchMultiRawIfEnabled(
             enabled: multiModelEnabled, latitude: latitude, longitude: longitude)
+        async let airQuality = WeatherAirQualityService.fetchIfEnabled(
+            enabled: extrasEnabled, latitude: latitude, longitude: longitude)
         var components = URLComponents()
         components.scheme = "https"
         components.host = "api.open-meteo.com"
@@ -233,11 +274,16 @@ enum WeatherService {
             URLQueryItem(name: "longitude", value: String(longitude)),
             URLQueryItem(name: "current",
                          value: "temperature_2m,apparent_temperature,"
-                             + "relative_humidity_2m,weather_code,wind_speed_10m"),
+                             + "relative_humidity_2m,weather_code,wind_speed_10m,"
+                             + "wind_direction_10m,wind_gusts_10m,pressure_msl,"
+                             + "cloud_cover,is_day"),
             URLQueryItem(name: "hourly",
                          value: "temperature_2m,precipitation_probability"),
             URLQueryItem(name: "daily",
-                         value: "weather_code,temperature_2m_max,temperature_2m_min"),
+                         value: "weather_code,temperature_2m_max,temperature_2m_min,"
+                             + "sunrise,sunset,uv_index_max,precipitation_sum,"
+                             + "precipitation_probability_max"),
+            URLQueryItem(name: "minutely_15", value: "precipitation"),
             URLQueryItem(name: "forecast_days", value: "7"),
             URLQueryItem(name: "timezone", value: "Asia/Shanghai")
         ]
@@ -311,6 +357,45 @@ enum WeatherService {
                 hourly: [], daily: [], avgWidth: nil)
         }
 
+        // 天气详情（开关关时 extras 为 nil 且未请求空气质量）；
+        // 分钟降水取当前时刻起 12 点（约 3 小时），窗口取不到留空
+        // 数组由 UI 如实标注，不拿逐小时概率冒充。
+        let airResult = await airQuality
+        let extras: WeatherExtras?
+        if extrasEnabled {
+            var minutely: [WeatherExtras.MinutePoint] = []
+            if let raw = decoded.minutely15,
+               let start = raw.time.firstIndex(where: { $0 >= decoded.current.time }) {
+                for index in start..<min(start + 12, raw.time.count) {
+                    var value = 0.0
+                    if let series = raw.precipitation, index < series.count {
+                        value = series[index] ?? 0
+                    }
+                    if value.isFinite {
+                        minutely.append(WeatherExtras.MinutePoint(
+                            time: raw.time[index], precipitation: value))
+                    }
+                }
+            }
+            extras = WeatherExtras(
+                windDirection: decoded.current.windDirection,
+                windGusts: decoded.current.windGusts,
+                pressureMSL: decoded.current.pressureMSL,
+                cloudCover: decoded.current.cloudCover,
+                isDay: decoded.current.isDay.map { $0 != 0 },
+                sunrise: decoded.daily.sunrise?.first,
+                sunset: decoded.daily.sunset?.first,
+                uvIndexMax: decoded.daily.uvIndexMax?.first ?? nil,
+                precipitationSum: decoded.daily.precipitationSum?.first ?? nil,
+                precipitationProbabilityMax:
+                    decoded.daily.precipitationProbabilityMax?.first ?? nil,
+                minutely: minutely,
+                airQuality: airResult.0,
+                airQualityNote: airResult.1)
+        } else {
+            extras = nil
+        }
+
         return WeatherSnapshot(
             temperature: decoded.current.temperature,
             feelsLike: decoded.current.apparentTemperature,
@@ -323,7 +408,8 @@ enum WeatherService {
             daily: daily,
             placeName: placeName,
             updatedAt: Date(),
-            multiModel: multiModel)
+            multiModel: multiModel,
+            extras: extras)
     }
 }
 
