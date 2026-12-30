@@ -26,6 +26,13 @@
      即 "cannot find 'x' in scope"——2026-12-30 Pages.swift 把
      OverviewView 的 private semesterWeeks 复制到 MoreView 用、MoreView
      未声明，Codemagic 编译失败根源。本地变量/参数/全局同名/参数标签放行
+ 10. 顶层类型名遮蔽系统类型：自建 struct/enum/class/protocol/typealias
+     与 SwiftUI/WidgetKit/Foundation 同名（TimelineView/TimelineEntry/
+     Tab/Text/List…）会遮蔽系统类型，别处按系统 API 用即报错
+     （如 TimelineView(.everyMinute) { } 报 Extra trailing closure）
+     ——2026-12-30 MoreExtras 自建 TimelineView 遮蔽 SwiftUI 同名类型、
+     ContentView 顶栏编译失败根源。须加前缀改名（DayTimelineView 等）；
+     嵌套类型（作用域内）与 extension 系统类型放行
 退出码非 0 表示有问题，逐条打印 文件:行号。
 """
 import json
@@ -409,6 +416,50 @@ def check_private_member_scope(code: str, path: Path) -> None:
                     f"却在 {t['name']} 里裸用且 {t['name']} 未声明同名成员"
                     "（cannot find in scope）；须在该类型内补声明或改走共享口径")
 
+SYSTEM_TYPE_NAMES = frozenset("""
+    TimelineView TimelineEntry TimelineProvider Timeline Tab TabView
+    Text Image Button Label Link List Form Section Group Spacer Divider
+    Toggle Picker DatePicker Slider Stepper TextField SecureField TextEditor
+    NavigationStack NavigationLink NavigationSplitView ScrollView
+    VStack HStack ZStack LazyVStack LazyHStack LazyVGrid LazyHGrid Grid
+    ForEach GeometryReader Canvas Path Shape Rectangle Circle Capsule
+    RoundedRectangle Ellipse Color Font Animation Transaction
+    View Scene App WindowGroup DocumentGroup Settings Commands CommandGroup
+    State Binding Environment EnvironmentObject StateObject ObservedObject
+    FocusState GestureState AppStorage SceneStorage Namespace
+    Widget WidgetBundle WidgetConfiguration StaticConfiguration
+    IntentConfiguration AppIntentTimelineProvider
+    Date Calendar TimeZone Locale URL Data String Character
+    Notification NotificationCenter Operation OperationQueue Timer Thread
+    Bundle FileManager UserDefaults URLSession URLRequest URLResponse
+    DateFormatter NumberFormatter JSONEncoder JSONDecoder UUID
+    IndexPath IndexSet CharacterSet Scanner Formatter
+    Activity ActivityAttributes ActivityContent
+    """.split())
+
+TOP_TYPE_DECL_RE = re.compile(
+    r"^(?:(?:public|private|fileprivate|internal|open|final)\s+)*"
+    r"(actor|class|struct|enum|protocol|typealias)\s+([A-Za-z_]\w*)")
+
+
+def check_system_type_shadow(code: str, path: Path) -> None:
+    """顶层自建类型与系统类型同名会遮蔽系统类型（Extra trailing closure 等）。
+
+    只查顶层（花括号深度 0）声明；嵌套类型有外层作用域限定、extension
+    是给系统类型加成员，均放行。命中须加前缀改名并同步全部引用。
+    """
+    depth = 0
+    for ln, line in enumerate(code.splitlines(), 1):
+        if depth == 0:
+            m = TOP_TYPE_DECL_RE.match(line)
+            if m and m.group(2) in SYSTEM_TYPE_NAMES:
+                err(path, ln,
+                    f"顶层 {m.group(1)} {m.group(2)} 与系统类型同名，"
+                    "会遮蔽 SwiftUI/WidgetKit/Foundation 的同名类型，"
+                    "别处按系统 API 用即编译报错；须加前缀改名")
+        depth += line.count("{") - line.count("}")
+
+
 # ------------------------------------------------------- 作用域/声明级检查
 TYPE_RE = re.compile(
     r"^\s*(?:(?:public|private|fileprivate|internal|open|final)\s+)*"
@@ -435,6 +486,7 @@ def check_swift(path: Path) -> None:
     check_operator_spacing(code, path)
     check_view_private_stored(code, path)
     check_private_member_scope(code, path)
+    check_system_type_shadow(code, path)
     lines = code.splitlines()
 
     # 被改坏的声明：func 后面不是标识符+'('（如 func defaults.removeObject(...)）

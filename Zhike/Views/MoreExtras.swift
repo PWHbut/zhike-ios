@@ -46,7 +46,7 @@ enum TimelineKind: String, CaseIterable, Identifiable {
     }
 }
 
-struct TimelineEntry: Identifiable, Equatable {
+struct DayTimelineEntry: Identifiable, Equatable {
     var id: String
     var kind: TimelineKind
     var title: String
@@ -85,9 +85,9 @@ enum TimelineBuilder {
     /// 无法定位时刻，不编造时间、不进时间轴。
     static func build(courses: [Course], exams: [Exam], homework: [ChaoxingItem],
                       scope: TimelineScope, now: Date = Date(),
-                      calendar: Calendar = .current) -> [TimelineEntry] {
+                      calendar: Calendar = .current) -> [DayTimelineEntry] {
         let bounds = range(scope: scope, now: now, calendar: calendar)
-        var entries: [TimelineEntry] = []
+        var entries: [DayTimelineEntry] = []
 
         let dayCount = scope == .today ? 1 : 7
         for offset in 0..<dayCount {
@@ -102,7 +102,7 @@ enum TimelineBuilder {
                 if CustomCourse.isCustomID(course.id) { parts.append("自加") }
                 if !course.room.isEmpty { parts.append(course.room) }
                 if !course.teacher.isEmpty { parts.append(course.teacher) }
-                entries.append(TimelineEntry(
+                entries.append(DayTimelineEntry(
                     id: "course-\(course.id)-\(Int(start.timeIntervalSince1970))",
                     kind: .course, title: course.name,
                     subtitle: parts.joined(separator: " · "),
@@ -116,7 +116,7 @@ enum TimelineBuilder {
             var parts: [String] = []
             if !exam.room.isEmpty { parts.append(exam.room) }
             parts.append(exam.seat.isEmpty ? "座位号未公布" : "座位 \(exam.seat)")
-            entries.append(TimelineEntry(
+            entries.append(DayTimelineEntry(
                 id: "exam-\(exam.id)", kind: .exam, title: exam.courseName,
                 subtitle: parts.joined(separator: " · "), date: exam.date))
         }
@@ -129,7 +129,7 @@ enum TimelineBuilder {
             var parts: [String] = []
             if !item.courseName.isEmpty { parts.append(item.courseName) }
             if !item.status.isEmpty { parts.append(item.status) }
-            entries.append(TimelineEntry(
+            entries.append(DayTimelineEntry(
                 id: "homework-\(item.id)", kind: .homework, title: item.title,
                 subtitle: parts.joined(separator: " · "), date: deadline))
         }
@@ -147,11 +147,11 @@ enum TimelineBuilder {
     }
 
     /// 按自然日分组（本周视图分段），组内保持时间序，组间按日期升序。
-    static func dayGroups(entries: [TimelineEntry],
+    static func dayGroups(entries: [DayTimelineEntry],
                           calendar: Calendar = .current)
-        -> [(day: Date, entries: [TimelineEntry])] {
+        -> [(day: Date, entries: [DayTimelineEntry])] {
         var order: [Date] = []
-        var grouped: [Date: [TimelineEntry]] = [:]
+        var grouped: [Date: [DayTimelineEntry]] = [:]
         for entry in entries {
             let day = calendar.startOfDay(for: entry.date)
             if grouped[day] == nil { order.append(day) }
@@ -161,7 +161,7 @@ enum TimelineBuilder {
     }
 
     /// 状态文案：课程进行中/已结束，作业已逾期；未到时刻返回 nil 不打扰。
-    static func statusText(entry: TimelineEntry, now: Date) -> String? {
+    static func statusText(entry: DayTimelineEntry, now: Date) -> String? {
         switch entry.kind {
         case .course:
             if let end = entry.endDate, entry.date <= now, now < end {
@@ -176,7 +176,7 @@ enum TimelineBuilder {
         }
     }
 
-    static func isPast(entry: TimelineEntry, now: Date) -> Bool {
+    static func isPast(entry: DayTimelineEntry, now: Date) -> Bool {
         if let end = entry.endDate { return now >= end }
         return now > entry.date
     }
@@ -712,12 +712,12 @@ struct LexiaotongPaymentSection: View {
 
 /// 今日/本周课程、考试、作业截止本地聚合（合并课表 + 教务考试 +
 /// 学习通作业），只读本地数据，下拉刷新走既有同步。
-struct TimelineView: View {
+struct DayTimelineView: View {
     @EnvironmentObject var state: AppState
     @State private var scope: TimelineScope = .today
     @State private var kindFilter: TimelineKind?
 
-    private var allEntries: [TimelineEntry] {
+    private var allEntries: [DayTimelineEntry] {
         TimelineBuilder.build(
             courses: state.isLoggedIn ? state.mergedCourses : [],
             exams: state.isLoggedIn ? state.exams : [],
@@ -725,7 +725,7 @@ struct TimelineView: View {
             scope: scope)
     }
 
-    private var entries: [TimelineEntry] {
+    private var entries: [DayTimelineEntry] {
         guard let kindFilter else { return allEntries }
         return allEntries.filter { $0.kind == kindFilter }
     }
@@ -835,7 +835,7 @@ struct TimelineView: View {
     }
 
     @ViewBuilder
-    private func timelineRow(_ entry: TimelineEntry) -> some View {
+    private func timelineRow(_ entry: DayTimelineEntry) -> some View {
         let now = Date()
         let status = TimelineBuilder.statusText(entry: entry, now: now)
         HStack(alignment: .top, spacing: 12) {

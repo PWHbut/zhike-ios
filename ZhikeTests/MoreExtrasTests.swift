@@ -100,17 +100,17 @@ final class MoreExtrasTests: XCTestCase {
     }
 
     func testTimelineStatusText() {
-        let inClass = TimelineEntry(id: "a", kind: .course, title: "课",
+        let inClass = DayTimelineEntry(id: "a", kind: .course, title: "课",
                                     subtitle: "", date: date(2026, 12, 30, 11, 0),
                                     endDate: date(2026, 12, 30, 13, 0))
         XCTAssertEqual(TimelineBuilder.statusText(entry: inClass, now: now),
                        "进行中")
         XCTAssertFalse(TimelineBuilder.isPast(entry: inClass, now: now))
-        let overdue = TimelineEntry(id: "b", kind: .homework, title: "作业",
+        let overdue = DayTimelineEntry(id: "b", kind: .homework, title: "作业",
                                     subtitle: "", date: date(2026, 12, 30, 9, 0))
         XCTAssertEqual(TimelineBuilder.statusText(entry: overdue, now: now),
                        "已逾期")
-        let upcoming = TimelineEntry(id: "c", kind: .exam, title: "考试",
+        let upcoming = DayTimelineEntry(id: "c", kind: .exam, title: "考试",
                                      subtitle: "", date: date(2026, 12, 31, 9, 0))
         XCTAssertNil(TimelineBuilder.statusText(entry: upcoming, now: now))
     }

@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 import UserNotifications
 
-enum Tab: Int, CaseIterable, Hashable {
+enum AppTab: Int, CaseIterable, Hashable {
     case overview, schedule, freeRooms, grades, more
     var title: String {
         switch self {
@@ -26,13 +26,13 @@ enum Tab: Int, CaseIterable, Hashable {
 
 struct ContentView: View {
     @EnvironmentObject var state: AppState
-    @State private var tab: Tab
+    @State private var tab: AppTab
     @State private var showLogin: Bool
 
     init() {
         // 截图模式按指定页面打开（登录页为概览 + 登录 sheet）；正常启动概览页。
         let page = ScreenshotPage.current
-        let initialTab: Tab
+        let initialTab: AppTab
         switch page {
         case .schedule: initialTab = .schedule
         case .freeRooms: initialTab = .freeRooms
@@ -251,7 +251,7 @@ struct ContentView: View {
         ZK.animation(bounceEnabled: state.bounceEnabled, reduceMotion: reduceMotion)
     }
 
-    private func selectTab(_ item: Tab) {
+    private func selectTab(_ item: AppTab) {
         if let animation = switchAnimation {
             withAnimation(animation) { tab = item }
         } else {
@@ -264,12 +264,12 @@ struct ContentView: View {
     /// 横竖屏旋转与分屏拖拽都会自动重排。
     private var splitView: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
-            List(selection: Binding<Tab?>(
+            List(selection: Binding<AppTab?>(
                 get: { tab },
                 set: { if let newTab = $0 { tab = newTab } }
             )) {
                 Section {
-                    ForEach(Tab.allCases, id: \.self) { item in
+                    ForEach(AppTab.allCases, id: \.self) { item in
                         Label(item.title, systemImage: item.icon(selected: tab == item))
                             .tag(item)
                     }
@@ -539,7 +539,7 @@ struct ContentView: View {
     /// 选中药丸可横向拖动跟手、松手按落点切页，点击切页保留；
     /// barStyle=blur 时整栏毛玻璃材质、不用 glassEffect。
     private var bottomBar: some View {
-        let tabs = Tab.allCases
+        let tabs = AppTab.allCases
         let itemWidth = barInnerWidth > 0 ? barInnerWidth / CGFloat(tabs.count) : 0
         // 药丸位置：当前格 + 拖动偏移，钳在首末格之间不飞出栏外。
         let pillX = itemWidth > 0

@@ -1571,7 +1571,7 @@ struct MoreView: View {
                         CanvasScheduleView(academicCourses: state.courses,
                                            store: state.customCourseStore,
                                            hapticsEnabled: state.hapticsEnabled)
-                    case .timeline: TimelineView()
+                    case .timeline: DayTimelineView()
                     case .remindercenter: ReminderCenterView()
                     case .lexiaotongpay:
                         LexiaotongView(
